@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>screepD 控制台</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <h1>screepD</h1>
+        <div id="connectionMeta" class="meta">未连接</div>
+      </div>
+      <nav class="view-tabs" aria-label="功能导航">
+        <button class="view-tab active" type="button" data-view="overview">总览</button>
+        <button class="view-tab" type="button" data-view="strategy">策略</button>
+        <button class="view-tab" type="button" data-view="code">代码 Agent</button>
+        <button class="view-tab" type="button" data-view="settings">设置</button>
+        <button class="view-tab" type="button" data-view="events">事件</button>
+      </nav>
+    </header>
+
+    <main class="layout">
+      <section class="view-panel active" data-view-panel="overview" aria-label="总览">
+        <div class="page-head">
+          <div>
+            <h2>总览</h2>
+            <span id="overviewRefreshState" class="meta">自动刷新未启动</span>
+          </div>
+          <button id="refreshBtn" type="button" class="button">
+            <span class="button-icon" aria-hidden="true">刷</span>
+            <span>刷新</span>
+          </button>
+        </div>
+
+        <section class="summary-grid" aria-label="概览">
+          <div class="metric">
+            <span class="metric-label">Tick</span>
+            <strong id="tickValue">-</strong>
+          </div>
+          <div class="metric">
+            <span class="metric-label">房间</span>
+            <strong id="roomsValue">-</strong>
+          </div>
+        <div class="metric">
+          <span class="metric-label">模式</span>
+          <strong id="modeValue">-</strong>
+          <span id="modeHint" class="metric-help">当前策略的全局运行目标</span>
+        </div>
+          <div class="metric">
+            <span class="metric-label">策略剩余</span>
+            <strong id="ttlValue">-</strong>
+          </div>
+        </section>
+
+        <section class="rooms-panel" aria-label="房间">
+          <div class="panel-title">
+            <h2>房间</h2>
+            <span id="loadedAt" class="meta">-</span>
+          </div>
+          <div id="roomsGrid" class="rooms-grid"></div>
+        </section>
+      </section>
+
+      <section class="view-panel" data-view-panel="strategy" aria-label="策略">
+        <div class="page-head">
+          <div>
+            <h2>策略</h2>
+            <span class="meta">生成、编辑并写回 Memory.ai.directive</span>
+          </div>
+          <div class="page-actions">
+            <button id="analyzeBtn" type="button" class="button primary">
+              <span class="button-icon" aria-hidden="true">智</span>
+              <span>GPT 分析</span>
+            </button>
+            <button id="heuristicBtn" type="button" class="button">
+              <span class="button-icon" aria-hidden="true">本</span>
+              <span>本地策略</span>
+            </button>
+            <button id="saveBtn" type="button" class="button">
+              <span class="button-icon" aria-hidden="true">存</span>
+              <span>保存策略</span>
+            </button>
+          </div>
+        </div>
+
+        <section class="directive-panel" aria-label="策略指令">
+          <div class="panel-title">
+            <h2>策略指令</h2>
+            <span id="editorState" class="meta">空</span>
+          </div>
+          <textarea id="directiveEditor" spellcheck="false"></textarea>
+        </section>
+      </section>
+
+      <section class="view-panel" data-view-panel="code" aria-label="代码 Agent">
+        <div class="page-head">
+          <div>
+            <h2>代码 Agent</h2>
+            <span class="meta">生成源码 Patch，验证后可部署</span>
+          </div>
+          <div class="code-agent-status">
+            <span id="codeAgentState" class="meta">dry-run</span>
+            <span id="codeAgentBusy" class="busy-chip hidden">空闲</span>
+          </div>
+        </div>
+
+        <section class="code-agent-panel" aria-label="代码 Agent">
+          <div class="code-agent-grid">
+            <div class="code-agent-controls">
+              <label class="field-label" for="codeGoal">目标</label>
+              <textarea id="codeGoal" spellcheck="false">根据当前运行快照，对游戏内机器人做一个小而安全的代码改进。</textarea>
+              <div class="agent-progress" aria-label="代码 Agent 实时进度">
+                <div class="agent-progress-title">实时进度</div>
+                <ol id="codeAgentSteps" class="agent-steps"></ol>
+              </div>
+              <div class="inline-actions">
+                <button id="codePlanBtn" type="button" class="button">
+                  <span class="button-icon" aria-hidden="true">生</span>
+                  <span>生成 Patch</span>
+                </button>
+                <button id="codeSampleBtn" type="button" class="button">
+                  <span class="button-icon" aria-hidden="true">例</span>
+                  <span>No-op 样例</span>
+                </button>
+                <button id="codeApplyBtn" type="button" class="button">
+                  <span class="button-icon" aria-hidden="true">验</span>
+                  <span>应用并验证</span>
+                </button>
+                <label class="deploy-toggle">
+                  <input id="codeDeployToggle" type="checkbox" />
+                  <span>验证通过后部署</span>
+                </label>
+              </div>
+            </div>
+            <textarea id="codePlanEditor" spellcheck="false"></textarea>
+          </div>
+        </section>
+      </section>
+
+      <section class="view-panel" data-view-panel="settings" aria-label="设置">
+        <div class="page-head">
+          <div>
+            <h2>设置</h2>
+            <span class="meta">Screeps 与 OpenAI 连接配置</span>
+          </div>
+        </div>
+
+        <section class="config-board" aria-label="配置">
+          <section class="config-panel collapsible" aria-label="Screeps 配置">
+            <button class="panel-title collapse-toggle" type="button" aria-expanded="true" aria-controls="screepsConfigBody">
+              <h2>Screeps 连接</h2>
+              <span class="panel-title-meta">
+                <span id="screepsTokenState" class="meta">未配置 Token</span>
+                <span class="collapse-icon" aria-hidden="true"></span>
+              </span>
+            </button>
+            <div id="screepsConfigBody" class="config-grid compact collapse-body">
+              <label class="field span-2">
+                <span>Auth Token</span>
+                <input id="screepsToken" type="password" autocomplete="off" placeholder="留空则保留当前 Token" />
+              </label>
+              <label class="field">
+                <span>Shard</span>
+                <select id="screepsShard">
+                  <option value="shard3">shard3 - 推荐新手</option>
+                  <option value="shard2">shard2</option>
+                  <option value="shard1">shard1</option>
+                  <option value="shard0">shard0</option>
+                  <option value="shardX">shardX</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Branch</span>
+                <input id="screepsBranch" type="text" autocomplete="off" placeholder="default" />
+              </label>
+              <label class="field">
+                <span>Host</span>
+                <input id="screepsHost" type="text" autocomplete="off" placeholder="screeps.com" />
+              </label>
+              <label class="field">
+                <span>Protocol</span>
+                <select id="screepsProtocol">
+                  <option value="https">https</option>
+                  <option value="http">http</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Port</span>
+                <input id="screepsPort" type="number" min="1" max="65535" autocomplete="off" placeholder="443" />
+              </label>
+              <label class="field">
+                <span>API Path</span>
+                <input id="screepsPath" type="text" autocomplete="off" placeholder="/" />
+              </label>
+              <button id="screepsSaveBtn" type="button" class="button primary span-2">
+                <span class="button-icon" aria-hidden="true">令</span>
+                <span>保存 Screeps 配置</span>
+              </button>
+            </div>
+          </section>
+
+          <section class="config-panel collapsible" aria-label="OpenAI 配置">
+            <button class="panel-title collapse-toggle" type="button" aria-expanded="true" aria-controls="openAiConfigBody">
+              <h2>OpenAI 配置</h2>
+              <span class="panel-title-meta">
+                <span id="openAiKeyState" class="meta">未配置密钥</span>
+                <span class="collapse-icon" aria-hidden="true"></span>
+              </span>
+            </button>
+            <div id="openAiConfigBody" class="config-grid compact collapse-body">
+              <label class="field span-2">
+                <span>API Base URL</span>
+                <input id="openAiBaseUrl" type="url" autocomplete="off" placeholder="https://api.openai.com/v1" />
+              </label>
+              <label class="field span-2">
+                <span>API Key</span>
+                <input id="openAiApiKey" type="password" autocomplete="off" placeholder="留空则保留当前密钥" />
+              </label>
+              <label class="field">
+                <span>模型</span>
+                <input id="openAiModel" type="text" autocomplete="off" placeholder="gpt-5" />
+              </label>
+              <label class="field">
+                <span>接口模式</span>
+                <select id="openAiApiMode">
+                  <option value="responses">响应接口</option>
+                  <option value="chat">聊天补全接口</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>策略分析推理强度</span>
+                <select id="openAiReasoning">
+                  <option value="minimal">最小 - 最快</option>
+                  <option value="low">低 - 日常策略</option>
+                  <option value="medium">中 - 更稳妥</option>
+                  <option value="high">高 - 深度分析</option>
+                  <option value="xhigh">极高 - 最深度</option>
+                </select>
+                <small class="field-help">用于生成房间策略指令。</small>
+              </label>
+              <label class="field">
+                <span>代码改写推理强度</span>
+                <select id="codeAgentReasoning">
+                  <option value="minimal">最小 - 最快</option>
+                  <option value="low">低 - 小改动</option>
+                  <option value="medium">中 - 推荐</option>
+                  <option value="high">高 - 复杂修改</option>
+                  <option value="xhigh">极高 - 最深度</option>
+                </select>
+                <small class="field-help">用于生成源码 Patch。</small>
+              </label>
+              <button id="openAiSaveBtn" type="button" class="button primary span-2">
+                <span class="button-icon" aria-hidden="true">钥</span>
+                <span>保存 OpenAI 配置</span>
+              </button>
+            </div>
+          </section>
+        </section>
+      </section>
+
+      <section class="view-panel" data-view-panel="events" aria-label="事件">
+        <div class="page-head">
+          <div>
+            <h2>事件</h2>
+            <span class="meta">最近操作和错误</span>
+          </div>
+          <span id="statusText" class="meta">空闲</span>
+        </div>
+
+        <section class="events-panel" aria-label="事件">
+          <ol id="eventsList" class="events-list"></ol>
+        </section>
+      </section>
+    </main>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

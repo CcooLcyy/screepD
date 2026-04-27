@@ -1,0 +1,30 @@
+{
+  "name": "screepd",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "npm run typecheck && esbuild src/main.ts --bundle --platform=browser --format=cjs --outfile=dist/main.js --legal-comments=none",
+    "bootstrap": "tsx tools/bootstrap.ts",
+    "code-agent:plan": "tsx tools/code-agent.ts",
+    "code-agent:sample": "tsx tools/code-agent.ts --snapshot examples/room-snapshot.example.json --offline",
+    "deploy": "npm run build && tsx tools/upload.ts",
+    "dashboard": "tsx tools/dashboard/server.ts",
+    "strategy:once": "tsx tools/strategist.ts",
+    "strategy:watch": "tsx tools/strategist.ts --watch",
+    "strategy:sample": "tsx tools/strategist.ts --snapshot examples/room-snapshot.example.json --offline",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "dotenv": "^17.4.2",
+    "openai": "^6.34.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/screeps": "^3.3.8",
+    "esbuild": "^0.28.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.0"
+  }
+}

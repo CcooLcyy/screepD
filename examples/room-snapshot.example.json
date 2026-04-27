@@ -1,0 +1,26 @@
+{
+  "tick": 123456,
+  "rooms": {
+    "W0N0": {
+      "name": "W0N0",
+      "rcl": 2,
+      "controllerProgress": 4200,
+      "controllerProgressTotal": 45000,
+      "energyAvailable": 550,
+      "energyCapacityAvailable": 550,
+      "storageEnergy": 0,
+      "terminalEnergy": 0,
+      "sources": 2,
+      "constructionSites": 5,
+      "hostiles": 0,
+      "towers": 0,
+      "spawnIdle": 1,
+      "creeps": {
+        "harvester": 2,
+        "hauler": 0,
+        "builder": 1,
+        "upgrader": 1
+      }
+    }
+  }
+}
