@@ -38,6 +38,10 @@ function scheduleRoom(room: Room, directive: RoomDirective): void {
     return;
   }
 
+  if (shouldWaitForRcl2RushUpgraderEnergy(room, directive, counts, nextRole)) {
+    return;
+  }
+
   const body = roleBody(nextRole, room.energyAvailable);
   if (bodyCost(body) > room.energyAvailable) {
     return;
@@ -122,8 +126,14 @@ function desiredCounts(
 ): Record<RoleName, number> {
   const sources = room.find(FIND_SOURCES).length;
   const constructionSites = room.find(FIND_MY_CONSTRUCTION_SITES).length;
+  const hostiles = room.find(FIND_HOSTILE_CREEPS).length;
+  const controller = room.controller;
   const hasStore = Boolean(room.storage) || hasContainer(room);
   const totalCreeps = ROLE_NAMES.reduce((sum, role) => sum + counts[role], 0);
+
+  const isRcl2AggressiveControllerRush = isRcl2AggressiveRush(
+    controller?.level, constructionSites, hostiles, directive
+  );
 
   const defaults: Record<RoleName, number> = {
     harvester: Math.max(1, Math.min(4, sources * 2)),
@@ -147,6 +157,16 @@ function desiredCounts(
 
   desired.harvester = Math.max(1, desired.harvester);
 
+  if (
+    isRcl2AggressiveControllerRush &&
+    sources === 1
+  ) {
+    desired.harvester = 1;
+    desired.hauler = 0;
+    desired.builder = 0;
+    desired.upgrader = Math.max(desired.upgrader, 3);
+  }
+
   if (totalCreeps === 0) {
     desired.harvester = 1;
     desired.hauler = 0;
@@ -155,6 +175,45 @@ function desiredCounts(
   }
 
   return desired;
+}
+
+function shouldWaitForRcl2RushUpgraderEnergy(
+  room: Room,
+  directive: RoomDirective,
+  counts: Record<RoleName, number>,
+  nextRole: RoleName
+): boolean {
+  if (
+    nextRole !== "upgrader" ||
+    counts.harvester < 1 ||
+    room.energyCapacityAvailable < 300 ||
+    room.energyAvailable >= 300 ||
+    room.energyAvailable >= room.energyCapacityAvailable
+  ) {
+    return false;
+  }
+
+  const sources = room.find(FIND_SOURCES).length;
+  const constructionSites = room.find(FIND_MY_CONSTRUCTION_SITES).length;
+  const hostiles = room.find(FIND_HOSTILE_CREEPS).length;
+  return sources === 1 && isRcl2AggressiveRush(room.controller?.level, constructionSites, hostiles, directive);
+}
+
+function isRcl2AggressiveRush(
+  controllerLevel: number | undefined,
+  constructionSites: number,
+  hostiles: number,
+  directive: RoomDirective
+): boolean {
+  if (controllerLevel !== 2 || hostiles > 0) {
+    return false;
+  }
+
+  if (directive.threatLevel === "defend" || directive.threatLevel === "evacuate") {
+    return false;
+  }
+
+  return directive.controllerFocus === "rush" || constructionSites === 0;
 }
 
 function hasContainer(room: Room): boolean {

@@ -1,5 +1,7 @@
 import { RoleName } from "./domain/strategy";
 
+const MINIMUM_SPAWN_ENERGY = 200;
+
 export function runCreep(creep: Creep): void {
   if (!creep.memory.homeRoom) {
     creep.memory.homeRoom = creep.room.name;
@@ -32,8 +34,9 @@ export function roleBody(role: RoleName, energy: number): BodyPartConstant[] {
     case "hauler":
       return bodyFromPattern([CARRY, CARRY, MOVE], energy, [CARRY, MOVE]);
     case "builder":
-    case "upgrader":
       return bodyFromPattern([WORK, CARRY, CARRY, MOVE], energy, [WORK, CARRY, MOVE]);
+    case "upgrader":
+      return bodyFromPattern([WORK, WORK, CARRY, MOVE], energy, [WORK, CARRY, MOVE]);
     default:
       return [WORK, CARRY, MOVE];
   }
@@ -99,6 +102,12 @@ function runBuilder(creep: Creep): void {
     return;
   }
 
+  const target = findEnergyConsumer(creep);
+  if (target) {
+    moveResult(creep, creep.transfer(target, RESOURCE_ENERGY), target);
+    return;
+  }
+
   runUpgrader(creep);
 }
 
@@ -124,7 +133,27 @@ function collectEnergy(creep: Creep): void {
     return;
   }
 
+  if (shouldYieldSourceToHarvesters(creep)) {
+    return;
+  }
+
   harvestFromSource(creep);
+}
+
+function shouldYieldSourceToHarvesters(creep: Creep): boolean {
+  if (
+    creep.room.energyCapacityAvailable < MINIMUM_SPAWN_ENERGY ||
+    creep.room.energyAvailable >= MINIMUM_SPAWN_ENERGY
+  ) {
+    return false;
+  }
+
+  return (
+    creep.room.find(FIND_MY_CREEPS, {
+      filter: (candidate) =>
+        candidate.memory.homeRoom === creep.memory.homeRoom && candidate.memory.role === "harvester"
+    }).length > 0
+  );
 }
 
 function updateWorkingState(creep: Creep): void {
