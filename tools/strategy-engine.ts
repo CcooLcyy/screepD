@@ -1,5 +1,3 @@
-import OpenAI from "openai";
-import { zodTextFormat } from "openai/helpers/zod";
 import { z } from "zod";
 import {
   AI_DIRECTIVE_VERSION,
@@ -13,7 +11,8 @@ import {
   fallbackRoomDirective,
   normalizeDirective
 } from "../src/domain/strategy";
-import { createScreepsClient, requiredEnv, screepsSettings } from "./screeps-client";
+import { runCodexStructured } from "./codex-exec";
+import { createScreepsClient, screepsSettings } from "./screeps-client";
 
 const RoomDirectiveSchema = z.object({
   roleTargets: z
@@ -115,18 +114,19 @@ export function normalizeManualDirective(value: unknown, snapshot: AiSnapshot): 
 }
 
 async function modelDirective(snapshot: AiSnapshot): Promise<AiDirective> {
-  const mode = process.env.OPENAI_API_MODE ?? "responses";
-  const model = process.env.OPENAI_MODEL ?? "gpt-5";
-  const client = new OpenAI({
-    apiKey: requiredEnv("OPENAI_API_KEY"),
-    baseURL: process.env.OPENAI_BASE_URL || undefined
+  return runCodexStructured({
+    taskName: "strategy-directive",
+    schemaName: "screeps_ai_directive",
+    schema: AiDirectiveSchema,
+    instructions: `${STRATEGIST_INSTRUCTIONS}\n${DIRECTIVE_JSON_CONTRACT}`,
+    input: {
+      tick: snapshot.tick,
+      ttlTicks: ttlTicks(),
+      snapshot
+    },
+    sandbox: "read-only",
+    reasoningEffort: process.env.CODEX_REASONING_EFFORT
   });
-
-  if (mode === "chat") {
-    return chatDirective(client, model, snapshot);
-  }
-
-  return responsesDirective(client, model, snapshot);
 }
 
 async function safeModelDirective(snapshot: AiSnapshot): Promise<AiDirective> {
@@ -139,79 +139,6 @@ async function safeModelDirective(snapshot: AiSnapshot): Promise<AiDirective> {
     ];
     return directive;
   }
-}
-
-async function responsesDirective(client: OpenAI, model: string, snapshot: AiSnapshot): Promise<AiDirective> {
-  const reasoningEffort = process.env.OPENAI_REASONING_EFFORT;
-  const request = {
-    model,
-    ...(reasoningEffort
-      ? { reasoning: { effort: reasoningEffort as "minimal" | "low" | "medium" | "high" | "xhigh" } }
-      : {}),
-    instructions: STRATEGIST_INSTRUCTIONS,
-    input: JSON.stringify({
-      tick: snapshot.tick,
-      ttlTicks: ttlTicks(),
-      snapshot
-    })
-  };
-
-  try {
-    const response = await client.responses.parse({
-      ...request,
-      text: {
-        format: zodTextFormat(AiDirectiveSchema, "screeps_ai_directive")
-      }
-    });
-
-    return extractParsedDirective(response);
-  } catch (error) {
-    const response = await client.responses.create({
-      ...request,
-      instructions: `${STRATEGIST_INSTRUCTIONS}\n${DIRECTIVE_JSON_CONTRACT}\nReturn JSON only. Do not wrap it in markdown.`,
-      text: {
-        format: { type: "text" }
-      }
-    });
-
-    return parseDirectiveText(extractOutputText(response), error);
-  }
-}
-
-async function chatDirective(client: OpenAI, model: string, snapshot: AiSnapshot): Promise<AiDirective> {
-  const completion = await client.chat.completions.create({
-    model,
-    messages: [
-      {
-        role: "system",
-        content: `${STRATEGIST_INSTRUCTIONS}\n${DIRECTIVE_JSON_CONTRACT}\nReturn JSON only.`
-      },
-      {
-        role: "user",
-        content: JSON.stringify({
-          tick: snapshot.tick,
-          ttlTicks: ttlTicks(),
-          schemaHint: "AiDirective",
-          snapshot
-        })
-      }
-    ],
-    response_format: {
-      type: "json_object"
-    }
-  });
-
-  const content = completion.choices[0]?.message.content;
-  if (!content) {
-    throw new Error("Chat completion did not return content.");
-  }
-
-  const parsed = AiDirectiveSchema.safeParse(JSON.parse(content));
-  if (!parsed.success) {
-    throw new Error(parsed.error.message);
-  }
-
-  return parsed.data;
 }
 
 function heuristicDirective(snapshot: AiSnapshot): AiDirective {
@@ -239,91 +166,6 @@ function heuristicDirective(snapshot: AiSnapshot): AiDirective {
     rooms,
     notes: ["offline heuristic directive"]
   };
-}
-
-function extractParsedDirective(response: unknown): AiDirective {
-  const output = (response as { output?: unknown[] }).output;
-  if (!Array.isArray(output)) {
-    throw new Error("Responses API result did not contain an output array.");
-  }
-
-  for (const item of output) {
-    if (!item || typeof item !== "object" || (item as { type?: unknown }).type !== "message") {
-      continue;
-    }
-
-    const content = (item as { content?: unknown[] }).content;
-    if (!Array.isArray(content)) {
-      continue;
-    }
-
-    for (const contentItem of content) {
-      if (!contentItem || typeof contentItem !== "object") {
-        continue;
-      }
-
-      if ("parsed" in contentItem && contentItem.parsed) {
-        return contentItem.parsed as AiDirective;
-      }
-
-      if ("refusal" in contentItem && contentItem.refusal) {
-        throw new Error(`Model refused to produce a directive: ${String(contentItem.refusal)}`);
-      }
-    }
-  }
-
-  throw new Error("Responses API result did not contain a parsed directive.");
-}
-
-function extractOutputText(response: unknown): string {
-  const output = (response as { output?: unknown[] }).output;
-  if (!Array.isArray(output)) {
-    throw new Error("Responses API result did not contain an output array.");
-  }
-
-  const parts: string[] = [];
-  for (const item of output) {
-    const content = (item as { content?: unknown[] } | undefined)?.content;
-    if (!Array.isArray(content)) {
-      continue;
-    }
-
-    for (const contentItem of content) {
-      if (!contentItem || typeof contentItem !== "object") {
-        continue;
-      }
-
-      const text = (contentItem as { text?: unknown }).text;
-      if (typeof text === "string") {
-        parts.push(text);
-      }
-    }
-  }
-
-  const text = parts.join("\n").trim();
-  if (!text) {
-    throw new Error("Responses API result did not contain output text.");
-  }
-
-  return text;
-}
-
-function parseDirectiveText(text: string, structuredError: unknown): AiDirective {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-
-  if (start === -1 || end === -1 || end < start) {
-    throw new Error(
-      `Structured directive parsing failed, and fallback text was not JSON: ${errorMessage(structuredError)}`
-    );
-  }
-
-  const parsed = AiDirectiveSchema.safeParse(JSON.parse(text.slice(start, end + 1)));
-  if (!parsed.success) {
-    throw new Error(parsed.error.message);
-  }
-
-  return parsed.data;
 }
 
 function ttlTicks(): number {

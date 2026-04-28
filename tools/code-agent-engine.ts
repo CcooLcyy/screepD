@@ -2,11 +2,9 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { config } from "dotenv";
-import OpenAI from "openai";
-import { zodTextFormat } from "openai/helpers/zod";
 import { z } from "zod";
 import { AiSnapshot } from "../src/domain/strategy";
-import { requiredEnv } from "./screeps-client";
+import { runCodexStructured } from "./codex-exec";
 
 config({ quiet: true });
 
@@ -15,6 +13,34 @@ const VERIFICATION_COMMANDS = ["npm run typecheck", "npm run build", "npm run st
 const CodePatchFileSchema = z.object({
   path: z.string().min(1).max(160),
   patch: z.string().min(1)
+});
+
+const CodeConversationMessageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string().min(1).max(5000)
+});
+
+const CodeDiscussionOptionSchema = z.object({
+  title: z.string().min(1).max(80),
+  summary: z.string().min(1).max(600),
+  tradeoff: z.string().min(1).max(600),
+  risk: z.enum(["low", "medium", "high"])
+});
+
+export const CodeChangeDiscussionSchema = z.object({
+  version: z.literal(1),
+  status: z.enum(["needs_input", "ready", "no_change"]),
+  title: z.string().min(1).max(120),
+  reply: z.string().min(1).max(2000),
+  workLog: z.array(z.string().min(1).max(240)).max(8),
+  observations: z.array(z.string().min(1).max(300)).max(8),
+  recommendedChange: z.string().min(1).max(1200),
+  options: z.array(CodeDiscussionOptionSchema).max(3),
+  questions: z.array(z.string().min(1).max(300)).max(4),
+  acceptanceCriteria: z.array(z.string().min(1).max(300)).max(8),
+  risk: z.enum(["low", "medium", "high"]),
+  deploySafe: z.boolean(),
+  implementationBrief: z.string().max(2000)
 });
 
 export const CodePatchPlanSchema = z.object({
@@ -28,11 +54,22 @@ export const CodePatchPlanSchema = z.object({
   verification: z.array(z.enum(VERIFICATION_COMMANDS)).min(1).max(3)
 });
 
+export type CodeChangeDiscussion = z.infer<typeof CodeChangeDiscussionSchema>;
+export type CodeConversationMessage = z.infer<typeof CodeConversationMessageSchema>;
 export type CodePatchPlan = z.infer<typeof CodePatchPlanSchema>;
 export type VerificationCommand = (typeof VERIFICATION_COMMANDS)[number];
 
+export interface CodeDiscussionOptions {
+  goal?: string;
+  messages?: CodeConversationMessage[];
+  offline?: boolean;
+  onProgress?: (event: CodeAgentProgressEvent) => void;
+}
+
 export interface CodePatchOptions {
   goal?: string;
+  discussion?: CodeChangeDiscussion;
+  messages?: CodeConversationMessage[];
   offline?: boolean;
   onProgress?: (event: CodeAgentProgressEvent) => void;
 }
@@ -45,7 +82,9 @@ export interface ApplyCodePatchOptions {
 export type CodeAgentProgressEvent =
   | { type: "step"; message: string }
   | { type: "model_delta"; text: string }
-  | { type: "model_event"; message: string };
+  | { type: "model_event"; message: string }
+  | { type: "reasoning_delta"; text: string }
+  | { type: "reasoning_event"; message: string };
 
 export interface CommandResult {
   command: string;
@@ -59,6 +98,7 @@ export interface ApplyCodePatchResult {
   runDir: string;
   patchPath?: string;
   applied: boolean;
+  alreadyApplied: boolean;
   deployed: boolean;
   checks: CommandResult[];
 }
@@ -73,45 +113,162 @@ const CONTEXT_FILES = [
   "src/roles.ts"
 ] as const;
 
+interface SourceContextFile {
+  path: string;
+  content: string;
+}
+
 const CODE_AGENT_INSTRUCTIONS = [
   "You are a cautious code-maintenance agent for a Screeps: World TypeScript bot.",
   "Your job is to propose one small source-code patch that improves the in-game bot based on telemetry.",
+  "If a prior plan-mode discussion is provided, treat its implementationBrief as the agreed scope unless the latest user message changes it.",
   "Only modify files under src/ and only TypeScript files. Do not modify tools/, package files, generated dist output, or secrets.",
   "Return a JSON object matching the schema. Each file patch must be a unified diff that can be applied from the repository root with git apply.",
+  "Use concise Simplified Chinese for title, summary, and rationale. Keep file paths, code identifiers, and commands unchanged.",
+  "The summary must explain the player-visible behavior change, not just the code location.",
   "Keep patches small and reviewable. Prefer deterministic game logic over broad abstractions.",
   "Never remove the fallback survival behavior. Preserve at least one harvester in normal operation.",
   "If the telemetry does not justify a code change, return files: [] with a low-risk explanation."
 ].join("\n");
 
+const CODE_PATCH_PLAN_CONTRACT = [
+  "Return exactly one JSON object with this contract:",
+  "{",
+  '  "version": 1,',
+  '  "title": "short title",',
+  '  "summary": "what changes and why",',
+  '  "rationale": ["1-8 short reasons"],',
+  '  "risk": "low" | "medium" | "high",',
+  '  "deploySafe": true | false,',
+  '  "files": [{ "path": "src/file.ts", "patch": "unified diff from repo root" }],',
+  '  "verification": ["npm run typecheck" | "npm run build" | "npm run strategy:sample"]',
+  "}",
+  "If no source change is justified, use files: [] and deploySafe: false."
+].join("\n");
+
+const CODE_DISCUSSION_INSTRUCTIONS = [
+  "You are running in a plan-mode discussion for a Screeps: World TypeScript bot.",
+  "Do not produce a patch, diff, or code block. Do not modify files.",
+  "Use the snapshot and read-only repository inspection when useful to help the user decide what should change before patch generation.",
+  "Respond in Simplified Chinese, but keep file paths, code identifiers, and commands unchanged.",
+  "Be concrete about player-visible behavior, likely source files, risk, and acceptance criteria.",
+  "The workLog field is a user-visible process log, not hidden chain-of-thought. It may briefly say what was done and why that step mattered.",
+  "Keep workLog concise and readable, like a Codex extension progress trace.",
+  "Put detailed findings, tradeoffs, and recommendations in observations/recommendedChange/options, not in workLog.",
+  "Do not put raw logs, JSON, source snippets, command text, model/provider names, token counts, or config details in workLog.",
+  "If the latest user message is only a greeting, small talk, or lacks a Screeps behavior goal, set status to needs_input and ask what in-game behavior they want to improve.",
+  "If the request is clear enough, set status to ready and write implementationBrief as the exact brief that a later patch-generation step should follow.",
+  "If important direction is missing, set status to needs_input and ask only the few questions needed to proceed.",
+  "If telemetry does not justify a code change, set status to no_change and explain why."
+].join("\n");
+
+const CODE_DISCUSSION_CONTRACT = [
+  "Return exactly one JSON object with this contract:",
+  "{",
+  '  "version": 1,',
+  '  "status": "needs_input" | "ready" | "no_change",',
+  '  "title": "short discussion title",',
+  '  "reply": "human-readable answer to the user",',
+  '  "workLog": ["user-visible steps/actions/decisions taken during this discussion; no hidden reasoning or raw logs"],',
+  '  "observations": ["facts from telemetry or repository inspection"],',
+  '  "recommendedChange": "the recommended direction, or why no change is recommended",',
+  '  "options": [{ "title": "option", "summary": "what it changes", "tradeoff": "tradeoff", "risk": "low" | "medium" | "high" }],',
+  '  "questions": ["only unresolved questions"],',
+  '  "acceptanceCriteria": ["what must be true after the patch"],',
+  '  "risk": "low" | "medium" | "high",',
+  '  "deploySafe": true | false,',
+  '  "implementationBrief": "brief for later patch generation; empty string if status is needs_input or no_change"',
+  "}"
+].join("\n");
+
+export async function createCodeChangeDiscussion(
+  snapshot: AiSnapshot,
+  options: CodeDiscussionOptions = {}
+): Promise<CodeChangeDiscussion> {
+  const messages = options.messages ?? [];
+  if (options.offline) {
+    options.onProgress?.({ type: "step", message: "Offline mode: generated a discussion sample." });
+    return offlineCodeChangeDiscussion(snapshot, options.goal, messages);
+  }
+
+  options.onProgress?.({
+    type: "step",
+    message: "交给 Codex 进行计划讨论；它会按需要只读检查源码。"
+  });
+
+  const discussion = await runCodexStructured({
+    taskName: "code-change-discussion",
+    schemaName: "screeps_code_change_discussion",
+    schema: CodeChangeDiscussionSchema,
+    instructions: `${CODE_DISCUSSION_INSTRUCTIONS}\n${CODE_DISCUSSION_CONTRACT}\nUse only read-only inspection commands if you need repository context. Keep the result suitable for a human to confirm or refine before patch generation.`,
+    input: {
+      goal: options.goal ?? defaultGoal(),
+      conversation: messages,
+      snapshot,
+      allowedPaths: ["src/**/*.ts"],
+      sourceFileHints: CONTEXT_FILES
+    },
+    sandbox: "read-only",
+    reasoningEffort: process.env.CODE_AGENT_REASONING_EFFORT ?? process.env.CODEX_REASONING_EFFORT,
+    onProgress: (message) => options.onProgress?.({ type: "step", message })
+  });
+  options.onProgress?.({
+    type: "step",
+    message: `Codex 给出讨论方案：${discussion.status}，风险等级 ${discussion.risk}。`
+  });
+  return discussion;
+}
+
 export async function createCodePatchPlan(snapshot: AiSnapshot, options: CodePatchOptions = {}): Promise<CodePatchPlan> {
   if (options.offline) {
-    options.onProgress?.({ type: "step", message: "离线模式：生成 no-op Patch 样例。" });
+    options.onProgress?.({ type: "step", message: "Offline mode: generated a no-op patch sample." });
     return offlineCodePatchPlan(snapshot, options.goal);
   }
 
-  options.onProgress?.({ type: "step", message: "读取本地源码上下文。" });
-  const context = await collectCodeContext();
-  const mode = process.env.OPENAI_API_MODE ?? "responses";
-  const model = process.env.OPENAI_MODEL ?? "gpt-5";
-  const client = new OpenAI({
-    apiKey: requiredEnv("OPENAI_API_KEY"),
-    baseURL: process.env.OPENAI_BASE_URL || undefined
+  options.onProgress?.({ type: "step", message: "准备源码上下文。" });
+  const sourceContext = await readSourceContext();
+  const contextBytes = sourceContext.reduce((total, file) => total + Buffer.byteLength(file.content, "utf8"), 0);
+  options.onProgress?.({
+    type: "step",
+    message: `已准备 ${sourceContext.length} 个上下文文件，约 ${Math.ceil(contextBytes / 1024)} KB。`
   });
-  const input = JSON.stringify({
-    goal: options.goal ?? defaultGoal(),
-    snapshot,
-    allowedPaths: ["src/**/*.ts"],
-    verificationCommands: VERIFICATION_COMMANDS,
-    files: context
+  options.onProgress?.({
+    type: "step",
+    message: "调用 Codex 生成 Patch 计划；本次不允许执行 shell 命令。"
   });
+  const plan = await runCodexStructured({
+    taskName: "code-patch-plan",
+    schemaName: "screeps_code_patch_plan",
+    schema: CodePatchPlanSchema,
+    instructions: `${CODE_AGENT_INSTRUCTIONS}\n${CODE_PATCH_PLAN_CONTRACT}\nDo not modify files during planning. Use the provided sourceContext instead of shell commands and return a patch plan only.`,
+    input: {
+      goal: options.goal ?? defaultGoal(),
+      discussion: options.discussion ?? null,
+      conversation: options.messages ?? [],
+      snapshot,
+      allowedPaths: ["src/**/*.ts"],
+      verificationCommands: VERIFICATION_COMMANDS,
+      sourceContext
+    },
+    sandbox: "read-only",
+    reasoningEffort: process.env.CODE_AGENT_REASONING_EFFORT ?? process.env.CODEX_REASONING_EFFORT,
+    disableShellTool: true,
+    onProgress: (message) => options.onProgress?.({ type: "step", message })
+  });
+  options.onProgress?.({
+    type: "step",
+    message: `Codex 返回 ${plan.files.length} 个文件改动，风险等级 ${plan.risk}。`
+  });
+  return plan;
+}
 
-  if (mode === "chat") {
-    options.onProgress?.({ type: "step", message: "调用 Chat Completions 生成 Patch 计划。" });
-    return createChatPatchPlan(client, model, input);
-  }
-
-  options.onProgress?.({ type: "step", message: "调用 Responses API 流式生成 Patch 计划。" });
-  return createResponsesPatchPlan(client, model, input, options.onProgress);
+async function readSourceContext(): Promise<SourceContextFile[]> {
+  return Promise.all(
+    CONTEXT_FILES.map(async (filePath) => ({
+      path: filePath,
+      content: await readFile(filePath, "utf8")
+    }))
+  );
 }
 
 export async function applyCodePatchPlan(
@@ -130,28 +287,57 @@ export async function applyCodePatchPlan(
     return {
       runDir,
       applied: false,
+      alreadyApplied: false,
       deployed: false,
       checks
     };
   }
 
-  const patch = parsed.files.map((file) => file.patch.trimEnd()).join("\n\n") + "\n";
+  const rawPatch = parsed.files.map((file) => file.patch.trimEnd()).join("\n\n") + "\n";
+  const patch = normalizePatchHunkCounts(rawPatch);
   const patchPath = path.join(runDir, "changes.patch");
   await writeFile(patchPath, patch, "utf8");
 
-  checks.push(await runChecked("git", ["apply", "--check", "--recount", patchPath]));
+  const applyCheck = await runCommand("git", ["apply", "--check", patchPath]);
+  checks.push(applyCheck);
+
+  let alreadyApplied = false;
+  if (applyCheck.exitCode !== 0) {
+    const reverseCheck = await runCommand("git", ["apply", "--reverse", "--check", patchPath]);
+    checks.push(reverseCheck);
+
+    if (reverseCheck.exitCode !== 0) {
+      throw new Error(
+        [
+          `${applyCheck.command} failed with exit code ${applyCheck.exitCode}`,
+          applyCheck.stdout,
+          applyCheck.stderr,
+          `${reverseCheck.command} failed with exit code ${reverseCheck.exitCode}`,
+          reverseCheck.stdout,
+          reverseCheck.stderr
+        ]
+          .filter(Boolean)
+          .join("\n")
+      );
+    }
+
+    alreadyApplied = true;
+  }
 
   if (options.verify === false && !options.deploy) {
     return {
       runDir,
       patchPath,
-      applied: false,
+      applied: alreadyApplied,
+      alreadyApplied,
       deployed: false,
       checks
     };
   }
 
-  checks.push(await runChecked("git", ["apply", "--recount", patchPath]));
+  if (!alreadyApplied) {
+    checks.push(await runChecked("git", ["apply", patchPath]));
+  }
 
   for (const command of ensureVerificationCommands(parsed.verification)) {
     checks.push(await runVerification(command));
@@ -168,106 +354,10 @@ export async function applyCodePatchPlan(
     runDir,
     patchPath,
     applied: true,
+    alreadyApplied,
     deployed: Boolean(options.deploy),
     checks
   };
-}
-
-async function createResponsesPatchPlan(
-  client: OpenAI,
-  model: string,
-  input: string,
-  onProgress?: (event: CodeAgentProgressEvent) => void
-): Promise<CodePatchPlan> {
-  const reasoningEffort = process.env.CODE_AGENT_REASONING_EFFORT ?? process.env.OPENAI_REASONING_EFFORT;
-  const request = {
-    model,
-    ...(reasoningEffort
-      ? { reasoning: { effort: reasoningEffort as "minimal" | "low" | "medium" | "high" | "xhigh" } }
-      : {}),
-    instructions: CODE_AGENT_INSTRUCTIONS,
-    input
-  };
-
-  if (!onProgress) {
-    try {
-      const response = await client.responses.parse({
-        ...request,
-        text: {
-          format: zodTextFormat(CodePatchPlanSchema, "screeps_code_patch_plan")
-        }
-      });
-
-      return extractParsedPlan(response);
-    } catch {
-      // Fall through to text streaming for OpenAI-compatible gateways that do not support structured output.
-    }
-  }
-
-  onProgress?.({ type: "model_event", message: "模型开始流式输出 Patch JSON。" });
-  const stream = client.responses.stream({
-    ...request,
-    instructions: `${CODE_AGENT_INSTRUCTIONS}\n${CODE_PATCH_PLAN_CONTRACT}\nReturn JSON only. Do not wrap it in markdown.`,
-    text: {
-      format: { type: "text" }
-    }
-  });
-
-  const parts: string[] = [];
-  for await (const event of stream) {
-    if (event.type === "response.created") {
-      onProgress?.({ type: "model_event", message: "模型已开始生成。" });
-    } else if (event.type === "response.output_text.delta") {
-      parts.push(event.delta);
-      onProgress?.({ type: "model_delta", text: event.delta });
-    } else if (event.type === "response.completed") {
-      onProgress?.({ type: "model_event", message: "模型生成完成，正在校验 JSON。" });
-    } else if (event.type === "error") {
-      onProgress?.({ type: "model_event", message: `模型流错误：${String(event.message)}` });
-    }
-  }
-
-  await stream.finalResponse();
-  return parsePlanText(parts.join(""));
-}
-
-async function createChatPatchPlan(client: OpenAI, model: string, input: string): Promise<CodePatchPlan> {
-  const completion = await client.chat.completions.create({
-    model,
-    messages: [
-      {
-        role: "system",
-        content: `${CODE_AGENT_INSTRUCTIONS}\nReturn JSON only.`
-      },
-      {
-        role: "user",
-        content: input
-      }
-    ],
-    response_format: {
-      type: "json_object"
-    }
-  });
-
-  const content = completion.choices[0]?.message.content;
-  if (!content) {
-    throw new Error("Chat completion did not return content.");
-  }
-
-  return CodePatchPlanSchema.parse(JSON.parse(content));
-}
-
-async function collectCodeContext(): Promise<Array<{ path: string; content: string }>> {
-  const files: Array<{ path: string; content: string }> = [];
-
-  for (const filePath of CONTEXT_FILES) {
-    files.push({
-      path: filePath,
-      content: await readFile(filePath, "utf8")
-    });
-  }
-
-  return files;
 }
 
 function offlineCodePatchPlan(snapshot: AiSnapshot, goal?: string): CodePatchPlan {
@@ -275,7 +365,7 @@ function offlineCodePatchPlan(snapshot: AiSnapshot, goal?: string): CodePatchPla
     version: 1,
     title: "No-op sample code plan",
     summary: `Offline mode inspected ${Object.keys(snapshot.rooms).length} room snapshot(s) and did not request a source change.`,
-    rationale: [goal ?? defaultGoal(), "Offline mode is used to verify the code-agent pipeline without calling a model."],
+    rationale: [goal ?? defaultGoal(), "Offline mode is used to verify the code-agent pipeline without calling Codex."],
     risk: "low",
     deploySafe: false,
     files: [],
@@ -283,64 +373,39 @@ function offlineCodePatchPlan(snapshot: AiSnapshot, goal?: string): CodePatchPla
   };
 }
 
-function extractParsedPlan(response: unknown): CodePatchPlan {
-  const output = (response as { output?: unknown[] }).output;
-  if (!Array.isArray(output)) {
-    throw new Error("Responses API result did not contain an output array.");
-  }
-
-  for (const item of output) {
-    if (!item || typeof item !== "object" || (item as { type?: unknown }).type !== "message") {
-      continue;
-    }
-
-    const content = (item as { content?: unknown[] }).content;
-    if (!Array.isArray(content)) {
-      continue;
-    }
-
-    for (const contentItem of content) {
-      if (!contentItem || typeof contentItem !== "object") {
-        continue;
+function offlineCodeChangeDiscussion(
+  snapshot: AiSnapshot,
+  goal?: string,
+  messages: CodeConversationMessage[] = []
+): CodeChangeDiscussion {
+  const roomCount = Object.keys(snapshot.rooms).length;
+  const latestUserMessage = [...messages].reverse().find((message) => message.role === "user")?.content ?? goal ?? defaultGoal();
+  return {
+    version: 1,
+    status: "ready",
+    title: "本地讨论样例",
+    reply: "这是本地样例讨论结果：建议先确认一个小范围、安全的机器人行为改动，再生成 Patch。",
+    workLog: [
+      "读取本地样例快照。",
+      "确认当前是 offline 样例流程，不会调用 Codex。",
+      "整理出一个小范围改动方向供确认。"
+    ],
+    observations: [`当前快照包含 ${roomCount} 个房间。`, "Offline mode 不会调用 Codex，也不会读取额外上下文。"],
+    recommendedChange: "保持改动范围很小，只针对当前目标生成可审查的 Patch。",
+    options: [
+      {
+        title: "小范围改动",
+        summary: "只调整一个行为点，并保留现有生存兜底逻辑。",
+        tradeoff: "收益有限，但便于验证和回滚。",
+        risk: "low"
       }
-
-      if ("parsed" in contentItem && contentItem.parsed) {
-        return CodePatchPlanSchema.parse(contentItem.parsed);
-      }
-
-      if ("refusal" in contentItem && contentItem.refusal) {
-        throw new Error(`Model refused to produce a patch plan: ${String(contentItem.refusal)}`);
-      }
-    }
-  }
-
-  throw new Error("Responses API result did not contain a parsed patch plan.");
-}
-
-const CODE_PATCH_PLAN_CONTRACT = [
-  "Return exactly one JSON object with this contract:",
-  "{",
-  '  "version": 1,',
-  '  "title": "short title",',
-  '  "summary": "what changes and why",',
-  '  "rationale": ["1-8 short reasons"],',
-  '  "risk": "low" | "medium" | "high",',
-  '  "deploySafe": true | false,',
-  '  "files": [{ "path": "src/file.ts", "patch": "unified diff from repo root" }],',
-  '  "verification": ["npm run typecheck" | "npm run build" | "npm run strategy:sample"]',
-  "}",
-  "If no source change is justified, use files: [] and deploySafe: false."
-].join("\n");
-
-function parsePlanText(text: string): CodePatchPlan {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-
-  if (start === -1 || end === -1 || end < start) {
-    throw new Error("Model output did not contain a JSON patch plan.");
-  }
-
-  return CodePatchPlanSchema.parse(JSON.parse(text.slice(start, end + 1)));
+    ],
+    questions: [],
+    acceptanceCriteria: ["Patch 只修改 src/*.ts。", "npm run typecheck 和 npm run build 通过。"],
+    risk: "low",
+    deploySafe: false,
+    implementationBrief: latestUserMessage
+  };
 }
 
 function validatePatchPlan(plan: CodePatchPlan): void {
@@ -356,6 +421,63 @@ function validatePatchPlan(plan: CodePatchPlan): void {
       }
     }
   }
+}
+
+function normalizePatchHunkCounts(patch: string): string {
+  const lines = patch.replace(/\r\n/g, "\n").split("\n");
+  const normalized: string[] = [];
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
+    if (!hunk) {
+      normalized.push(line);
+      continue;
+    }
+
+    const hunkLines: string[] = [];
+    let oldCount = 0;
+    let newCount = 0;
+    let cursor = index + 1;
+
+    for (; cursor < lines.length; cursor += 1) {
+      let hunkLine = lines[cursor];
+      if (hunkLine.startsWith("diff --git ") || hunkLine.startsWith("@@ ")) {
+        break;
+      }
+
+      if (hunkLine === "") {
+        const nextLine = lines[cursor + 1] ?? "";
+        if (!isHunkBodyLine(nextLine)) {
+          break;
+        }
+        hunkLine = " ";
+      }
+
+      if (!isHunkBodyLine(hunkLine)) {
+        break;
+      }
+
+      hunkLines.push(hunkLine);
+      const marker = hunkLine[0];
+      if (marker === " " || marker === "-") {
+        oldCount += 1;
+      }
+      if (marker === " " || marker === "+") {
+        newCount += 1;
+      }
+    }
+
+    normalized.push(`@@ -${hunk[1]},${oldCount} +${hunk[2]},${newCount} @@${hunk[3]}`);
+    normalized.push(...hunkLines);
+    index = cursor - 1;
+  }
+
+  return normalized.join("\n");
+}
+
+function isHunkBodyLine(line: string): boolean {
+  return Boolean(line) && [" ", "+", "-", "\\"].includes(line[0]);
 }
 
 function extractPatchPaths(patch: string): string[] {
@@ -433,18 +555,49 @@ async function runChecked(command: string, args: string[]): Promise<CommandResul
 function runCommand(command: string, args: string[]): Promise<CommandResult> {
   const startedAt = Date.now();
   return new Promise((resolve) => {
-    const child = spawn(command, args, {
-      cwd: process.cwd(),
-      shell: false
-    });
+    const commandText = [command, ...args].join(" ");
+    let settled = false;
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, args, {
+        cwd: process.cwd(),
+        shell: process.platform === "win32" && /\.(?:cmd|bat)$/i.test(command)
+      });
+    } catch (error) {
+      resolve({
+        command: commandText,
+        exitCode: 1,
+        stdout: "",
+        stderr: errorMessage(error),
+        durationMs: Date.now() - startedAt
+      });
+      return;
+    }
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
 
-    child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
-    child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
-    child.on("close", (code) => {
+    child.stdout?.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
+    child.stderr?.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
+    child.on("error", (error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
       resolve({
-        command: [command, ...args].join(" "),
+        command: commandText,
+        exitCode: 1,
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr: [Buffer.concat(stderr).toString("utf8"), errorMessage(error)].filter(Boolean).join("\n"),
+        durationMs: Date.now() - startedAt
+      });
+    });
+    child.on("close", (code) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve({
+        command: commandText,
         exitCode: code ?? 1,
         stdout: Buffer.concat(stdout).toString("utf8"),
         stderr: Buffer.concat(stderr).toString("utf8"),

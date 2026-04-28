@@ -1,16 +1,17 @@
-import { readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import { parse } from "dotenv";
 
 const ENV_PATH = ".env";
 
-const OPENAI_KEYS = [
-  "OPENAI_API_KEY",
-  "OPENAI_BASE_URL",
-  "OPENAI_MODEL",
-  "OPENAI_API_MODE",
-  "OPENAI_REASONING_EFFORT",
-  "CODE_AGENT_REASONING_EFFORT"
+const CODEX_KEYS = [
+  "CODEX_API_KEY",
+  "CODEX_BASE_URL",
+  "CODEX_MODEL",
+  "CODEX_REASONING_EFFORT",
+  "CODE_AGENT_REASONING_EFFORT",
+  "CODEX_EXEC_TIMEOUT_MS",
+  "CODEX_BIN"
 ] as const;
 
 const SCREEPS_KEYS = [
@@ -23,26 +24,28 @@ const SCREEPS_KEYS = [
   "SCREEPS_BRANCH"
 ] as const;
 
-type OpenAiKey = (typeof OPENAI_KEYS)[number];
+type CodexKey = (typeof CODEX_KEYS)[number];
 type ScreepsKey = (typeof SCREEPS_KEYS)[number];
 
-export interface OpenAiConfigView {
+export interface CodexConfigView {
   apiKeyConfigured: boolean;
   apiKeyPreview: string;
   baseUrl: string;
   model: string;
-  apiMode: string;
   reasoningEffort: string;
   codeAgentReasoningEffort: string;
+  execTimeoutMs: string;
+  codexBin: string;
 }
 
-export interface OpenAiConfigInput {
+export interface CodexConfigInput {
   apiKey?: unknown;
   baseUrl?: unknown;
   model?: unknown;
-  apiMode?: unknown;
   reasoningEffort?: unknown;
   codeAgentReasoningEffort?: unknown;
+  execTimeoutMs?: unknown;
+  codexBin?: unknown;
 }
 
 export interface ScreepsConfigView {
@@ -66,56 +69,60 @@ export interface ScreepsConfigInput {
   branch?: unknown;
 }
 
-export async function readOpenAiConfig(): Promise<OpenAiConfigView> {
+export async function readCodexConfig(): Promise<CodexConfigView> {
   const values = await readEnvValues();
-  const apiKey = envValue(values, "OPENAI_API_KEY");
+  const apiKey = codexValue(values, "CODEX_API_KEY");
 
   return {
     apiKeyConfigured: apiKey.length > 0,
     apiKeyPreview: previewSecret(apiKey),
-    baseUrl: envValue(values, "OPENAI_BASE_URL") || "https://api.openai.com/v1",
-    model: envValue(values, "OPENAI_MODEL") || "gpt-5",
-    apiMode: envValue(values, "OPENAI_API_MODE") || "responses",
-    reasoningEffort: envValue(values, "OPENAI_REASONING_EFFORT") || "low",
-    codeAgentReasoningEffort: envValue(values, "CODE_AGENT_REASONING_EFFORT") || "medium"
+    baseUrl: codexValue(values, "CODEX_BASE_URL") || "https://api.openai.com/v1",
+    model: codexValue(values, "CODEX_MODEL") || "gpt-5.5",
+    reasoningEffort: codexValue(values, "CODEX_REASONING_EFFORT") || "low",
+    codeAgentReasoningEffort: codexValue(values, "CODE_AGENT_REASONING_EFFORT") || "medium",
+    execTimeoutMs: codexValue(values, "CODEX_EXEC_TIMEOUT_MS") || "900000",
+    codexBin: codexValue(values, "CODEX_BIN")
   };
 }
 
-export async function updateOpenAiConfig(input: OpenAiConfigInput): Promise<OpenAiConfigView> {
-  const updates: Partial<Record<OpenAiKey, string>> = {};
+export async function updateCodexConfig(input: CodexConfigInput): Promise<CodexConfigView> {
+  const updates: Partial<Record<CodexKey, string>> = {};
 
   const apiKey = optionalString(input.apiKey);
   if (apiKey !== undefined && apiKey.length > 0) {
-    updates.OPENAI_API_KEY = apiKey;
+    updates.CODEX_API_KEY = apiKey;
   }
 
   const baseUrl = optionalString(input.baseUrl);
   if (baseUrl !== undefined) {
     validateBaseUrl(baseUrl);
-    updates.OPENAI_BASE_URL = baseUrl;
+    updates.CODEX_BASE_URL = baseUrl;
   }
 
   const model = optionalString(input.model);
   if (model !== undefined) {
-    updates.OPENAI_MODEL = model;
-  }
-
-  const apiMode = optionalString(input.apiMode);
-  if (apiMode !== undefined) {
-    if (apiMode !== "responses" && apiMode !== "chat") {
-      throw new Error("接口模式必须是 responses 或 chat。");
-    }
-    updates.OPENAI_API_MODE = apiMode;
+    updates.CODEX_MODEL = model;
   }
 
   const reasoningEffort = optionalString(input.reasoningEffort);
   if (reasoningEffort !== undefined) {
-    updates.OPENAI_REASONING_EFFORT = reasoningEffort;
+    updates.CODEX_REASONING_EFFORT = reasoningEffort;
   }
 
   const codeAgentReasoningEffort = optionalString(input.codeAgentReasoningEffort);
   if (codeAgentReasoningEffort !== undefined) {
     updates.CODE_AGENT_REASONING_EFFORT = codeAgentReasoningEffort;
+  }
+
+  const execTimeoutMs = optionalString(input.execTimeoutMs);
+  if (execTimeoutMs !== undefined) {
+    validatePositiveInteger(execTimeoutMs, "Codex timeout");
+    updates.CODEX_EXEC_TIMEOUT_MS = execTimeoutMs;
+  }
+
+  const codexBin = optionalString(input.codexBin);
+  if (codexBin !== undefined) {
+    updates.CODEX_BIN = codexBin;
   }
 
   await writeEnvValues(updates);
@@ -124,7 +131,7 @@ export async function updateOpenAiConfig(input: OpenAiConfigInput): Promise<Open
     process.env[key] = value;
   }
 
-  return readOpenAiConfig();
+  return readCodexConfig();
 }
 
 export async function readScreepsConfig(): Promise<ScreepsConfigView> {
@@ -159,7 +166,7 @@ export async function updateScreepsConfig(input: ScreepsConfigInput): Promise<Sc
   const protocol = optionalString(input.protocol);
   if (protocol !== undefined) {
     if (protocol !== "https" && protocol !== "http") {
-      throw new Error("Screeps 协议必须是 https 或 http。");
+      throw new Error("Screeps protocol must be https or http.");
     }
     updates.SCREEPS_PROTOCOL = protocol;
   }
@@ -202,18 +209,18 @@ async function readEnvValues(): Promise<Record<string, string>> {
   } as Record<string, string>;
 }
 
-async function writeEnvValues(updates: Partial<Record<OpenAiKey | ScreepsKey, string>>): Promise<void> {
+async function writeEnvValues(updates: Partial<Record<CodexKey | ScreepsKey, string>>): Promise<void> {
   const existing = existsSync(ENV_PATH) ? await readFile(ENV_PATH, "utf8") : "";
   const lines = existing ? existing.split(/\r?\n/) : [];
   const seen = new Set<string>();
-  const managedKeys = [...OPENAI_KEYS, ...SCREEPS_KEYS] as const;
+  const managedKeys = [...CODEX_KEYS, ...SCREEPS_KEYS] as const;
   const nextLines = lines.map((line) => {
     const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=/);
     if (!match) {
       return line;
     }
 
-    const key = match[1] as OpenAiKey | ScreepsKey;
+    const key = match[1] as CodexKey | ScreepsKey;
     if (!managedKeys.includes(key) || updates[key] === undefined) {
       return line;
     }
@@ -231,7 +238,7 @@ async function writeEnvValues(updates: Partial<Record<OpenAiKey | ScreepsKey, st
   await writeFile(ENV_PATH, `${trimTrailingBlankLines(nextLines).join("\n")}\n`, "utf8");
 }
 
-function envValue(values: Record<string, string>, key: OpenAiKey): string {
+function codexValue(values: Record<string, string>, key: CodexKey): string {
   return values[key]?.trim() ?? "";
 }
 
@@ -245,7 +252,7 @@ function optionalString(value: unknown): string | undefined {
   }
 
   if (typeof value !== "string") {
-    throw new Error("配置值必须是字符串。");
+    throw new Error("Configuration values must be strings.");
   }
 
   return value.trim();
@@ -258,24 +265,27 @@ function validateBaseUrl(value: string): void {
 
   const url = new URL(value);
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("API Base URL 必须以 http:// 或 https:// 开头。");
+    throw new Error("API base URL must start with http:// or https://.");
   }
 }
 
 function validatePort(value: string): void {
-  if (!/^\d+$/.test(value)) {
-    throw new Error("Screeps 端口必须是数字。");
-  }
-
+  validatePositiveInteger(value, "Screeps port");
   const port = Number(value);
   if (port < 1 || port > 65535) {
-    throw new Error("Screeps 端口必须在 1 到 65535 之间。");
+    throw new Error("Screeps port must be between 1 and 65535.");
+  }
+}
+
+function validatePositiveInteger(value: string, label: string): void {
+  if (!/^\d+$/.test(value) || Number(value) <= 0) {
+    throw new Error(`${label} must be a positive integer.`);
   }
 }
 
 function formatEnvValue(value: string | undefined): string {
   const raw = value ?? "";
-  if (!raw || /^[A-Za-z0-9_./:@-]+$/.test(raw)) {
+  if (!raw || /^[A-Za-z0-9_./:@\\-]+$/.test(raw)) {
     return raw;
   }
 

@@ -7,10 +7,10 @@ import { loadLiveSnapshot } from "./strategy-engine";
 config({ quiet: true });
 
 const args = process.argv.slice(2);
-const snapshotPath = getArg("--snapshot");
-const offline = args.includes("--offline");
-const apply = args.includes("--apply");
-const deploy = args.includes("--deploy");
+const snapshotPath = getArg("--snapshot") ?? positionalSnapshotPath();
+const offline = hasFlag("offline");
+const apply = hasFlag("apply");
+const deploy = hasFlag("deploy");
 const goal = getArg("--goal") ?? remainingGoal();
 
 void main();
@@ -41,11 +41,11 @@ async function loadSnapshot(): Promise<AiSnapshot> {
 
 function getArg(name: string): string | undefined {
   const index = args.indexOf(name);
-  if (index === -1) {
-    return undefined;
+  if (index !== -1) {
+    return args[index + 1];
   }
 
-  return args[index + 1];
+  return npmConfigValue(name);
 }
 
 function remainingGoal(): string | undefined {
@@ -58,8 +58,31 @@ function remainingGoal(): string | undefined {
     }
   }
 
+  const positionalSnapshot = positionalSnapshotPath();
+  const bareFlags = new Set(["offline", "apply", "deploy"]);
   return args
-    .filter((arg, index) => !consumed.has(index) && !arg.startsWith("--"))
+    .filter((arg, index) => !consumed.has(index) && !arg.startsWith("--") && arg !== positionalSnapshot && !bareFlags.has(arg))
     .join(" ")
     .trim() || undefined;
+}
+
+function positionalSnapshotPath(): string | undefined {
+  return args.find((arg) => !arg.startsWith("--") && arg.endsWith(".json"));
+}
+
+function hasFlag(name: string): boolean {
+  return args.includes(`--${name}`) || args.includes(name) || truthyEnv(process.env[`npm_config_${name}`]);
+}
+
+function npmConfigName(name: string): string {
+  return `npm_config_${name.replace(/^--/, "").replace(/-/g, "_")}`;
+}
+
+function npmConfigValue(name: string): string | undefined {
+  const value = process.env[npmConfigName(name)];
+  return value && value !== "true" && value !== "1" ? value : undefined;
+}
+
+function truthyEnv(value: string | undefined): boolean {
+  return value === "true" || value === "1" || value === "";
 }

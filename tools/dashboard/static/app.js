@@ -52,10 +52,14 @@ const state = {
   snapshot: null,
   directive: null,
   editorDirty: false,
-  openAiConfigDirty: false,
+  codexConfigDirty: false,
   screepsConfigDirty: false,
   activeView: "overview",
-  refreshInFlight: false
+  refreshInFlight: false,
+  codeConversation: [],
+  lastDiscussion: null,
+  lastImplementationBrief: "",
+  lastPatchPlan: null
 };
 
 const els = {
@@ -63,8 +67,9 @@ const els = {
   analyzeBtn: byId("analyzeBtn"),
   heuristicBtn: byId("heuristicBtn"),
   saveBtn: byId("saveBtn"),
-  openAiSaveBtn: byId("openAiSaveBtn"),
+  codexSaveBtn: byId("codexSaveBtn"),
   screepsSaveBtn: byId("screepsSaveBtn"),
+  codeDiscussBtn: byId("codeDiscussBtn"),
   codePlanBtn: byId("codePlanBtn"),
   codeSampleBtn: byId("codeSampleBtn"),
   codeApplyBtn: byId("codeApplyBtn"),
@@ -80,12 +85,11 @@ const els = {
   roomsGrid: byId("roomsGrid"),
   directiveEditor: byId("directiveEditor"),
   editorState: byId("editorState"),
-  openAiKeyState: byId("openAiKeyState"),
-  openAiBaseUrl: byId("openAiBaseUrl"),
-  openAiApiKey: byId("openAiApiKey"),
-  openAiModel: byId("openAiModel"),
-  openAiApiMode: byId("openAiApiMode"),
-  openAiReasoning: byId("openAiReasoning"),
+  codexKeyState: byId("codexKeyState"),
+  codexBaseUrl: byId("codexBaseUrl"),
+  codexApiKey: byId("codexApiKey"),
+  codexModel: byId("codexModel"),
+  codexReasoning: byId("codexReasoning"),
   codeAgentReasoning: byId("codeAgentReasoning"),
   screepsTokenState: byId("screepsTokenState"),
   screepsToken: byId("screepsToken"),
@@ -96,10 +100,11 @@ const els = {
   screepsShard: byId("screepsShard"),
   screepsBranch: byId("screepsBranch"),
   codeGoal: byId("codeGoal"),
-  codePlanEditor: byId("codePlanEditor"),
+  codeDiscussionState: byId("codeDiscussionState"),
+  codeDiscussionMessages: byId("codeDiscussionMessages"),
+  codePlanSummary: byId("codePlanSummary"),
   codeAgentState: byId("codeAgentState"),
   codeAgentBusy: byId("codeAgentBusy"),
-  codeAgentSteps: byId("codeAgentSteps"),
   statusText: byId("statusText"),
   eventsList: byId("eventsList")
 };
@@ -110,11 +115,18 @@ els.refreshBtn.addEventListener("click", () => refresh());
 els.analyzeBtn.addEventListener("click", () => analyze(false));
 els.heuristicBtn.addEventListener("click", () => analyze(true));
 els.saveBtn.addEventListener("click", () => saveDirective());
-els.openAiSaveBtn.addEventListener("click", () => saveOpenAiConfig());
+els.codexSaveBtn.addEventListener("click", () => saveCodexConfig());
 els.screepsSaveBtn.addEventListener("click", () => saveScreepsConfig());
+els.codeDiscussBtn.addEventListener("click", () => discussCodeChange(false));
 els.codePlanBtn.addEventListener("click", () => planCode(false));
 els.codeSampleBtn.addEventListener("click", () => planCode(true));
 els.codeApplyBtn.addEventListener("click", () => applyCodePlan());
+els.codeGoal.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    void discussCodeChange(false);
+  }
+});
 for (const toggle of document.querySelectorAll(".collapse-toggle")) {
   toggle.addEventListener("click", () => togglePanel(toggle));
 }
@@ -128,16 +140,15 @@ els.directiveEditor.addEventListener("input", () => {
 });
 
 for (const input of [
-  els.openAiBaseUrl,
-  els.openAiApiKey,
-  els.openAiModel,
-  els.openAiApiMode,
-  els.openAiReasoning,
+  els.codexBaseUrl,
+  els.codexApiKey,
+  els.codexModel,
+  els.codexReasoning,
   els.codeAgentReasoning
 ]) {
   input.addEventListener("input", () => {
-    state.openAiConfigDirty = true;
-    els.openAiKeyState.textContent = "已修改";
+    state.codexConfigDirty = true;
+    els.codexKeyState.textContent = "已修改";
   });
 }
 
@@ -157,14 +168,16 @@ for (const input of [
 }
 
 setView(location.hash.slice(1) || "overview", false);
-await Promise.all([loadOpenAiConfig(), loadScreepsConfig(), refresh()]);
+renderCodeDiscussion();
+clearCodePlanSummary("尚未讨论修改方案。");
+await Promise.all([loadCodexConfig(), loadScreepsConfig(), refresh()]);
 setInterval(() => {
   if (state.activeView !== "overview" || state.refreshInFlight) {
     return;
   }
 
   void refresh({ silent: true });
-}, 10000);
+}, 5000);
 
 async function refresh(options = {}) {
   state.refreshInFlight = true;
@@ -182,12 +195,12 @@ async function refresh(options = {}) {
     }
   }, { quiet: options.silent === true });
   state.refreshInFlight = false;
-  updateOverviewRefreshState("自动刷新中，每 10 秒更新一次");
+  updateOverviewRefreshState("自动刷新中，每 5 秒更新一次");
 }
 
-async function loadOpenAiConfig() {
-  const data = await api("/api/config/openai");
-  applyOpenAiConfig(data.config);
+async function loadCodexConfig() {
+  const data = await api("/api/config/codex");
+  applyCodexConfig(data.config);
 }
 
 async function loadScreepsConfig() {
@@ -195,30 +208,29 @@ async function loadScreepsConfig() {
   applyScreepsConfig(data.config);
 }
 
-async function saveOpenAiConfig() {
-  await withBusy("保存 OpenAI 配置中", async () => {
+async function saveCodexConfig() {
+  await withBusy("保存 Codex 配置中", async () => {
     const payload = {
-      baseUrl: els.openAiBaseUrl.value,
-      model: els.openAiModel.value,
-      apiMode: els.openAiApiMode.value,
-      reasoningEffort: els.openAiReasoning.value,
+      baseUrl: els.codexBaseUrl.value,
+      model: els.codexModel.value,
+      reasoningEffort: els.codexReasoning.value,
       codeAgentReasoningEffort: els.codeAgentReasoning.value
     };
 
-    if (els.openAiApiKey.value.trim()) {
-      payload.apiKey = els.openAiApiKey.value.trim();
+    if (els.codexApiKey.value.trim()) {
+      payload.apiKey = els.codexApiKey.value.trim();
     }
 
-    const data = await api("/api/config/openai", {
+    const data = await api("/api/config/codex", {
       method: "POST",
       headers: {
         "Content-Type": "application/json"
       },
       body: JSON.stringify(payload)
     });
-    state.openAiConfigDirty = false;
-    applyOpenAiConfig(data.config);
-    log("OpenAI 配置已保存");
+    state.codexConfigDirty = false;
+    applyCodexConfig(data.config);
+    log("Codex 配置已保存");
   });
 }
 
@@ -252,11 +264,11 @@ async function saveScreepsConfig() {
 }
 
 async function analyze(offline) {
-  await withBusy(offline ? "生成本地策略中" : "GPT 分析中", async () => {
+  await withBusy(offline ? "生成本地策略中" : "Codex 分析中", async () => {
     const data = await api(`/api/analyze${offline ? "?offline=1" : ""}`, { method: "POST" });
     applyData(data);
     state.editorDirty = false;
-    log(offline ? "本地策略已写入" : "GPT 策略已写入");
+    log(offline ? "本地策略已写入" : "Codex 策略已写入");
   });
 }
 
@@ -276,15 +288,79 @@ async function saveDirective() {
   });
 }
 
+async function discussCodeChange(offline) {
+  const userText = els.codeGoal.value.trim();
+  if (!userText) {
+    throw new Error("请先输入要讨论的修改目标。");
+  }
+
+  const label = offline ? "生成本地讨论样例中" : "讨论修改方案中";
+  await withBusy(label, async () => {
+    beginCodeAgentTask(label, "正在讨论修改方案。");
+    const userMessage = { role: "user", content: userText };
+    state.codeConversation.push(userMessage);
+    state.lastPatchPlan = null;
+    els.codeGoal.value = "";
+    const payloadMessages = state.codeConversation.slice();
+    const assistantMessage = {
+      role: "assistant",
+      content: "正在思考...",
+      pending: true,
+      thoughts: [{ text: "正在思考", status: "running" }]
+    };
+    state.codeConversation.push(assistantMessage);
+    renderCodeDiscussion();
+
+    let data;
+    try {
+      data = await streamCodeDiscussion(
+        {
+          goal: userText,
+          messages: payloadMessages,
+          offline
+        },
+        (message) => appendAssistantThought(assistantMessage, message)
+      );
+    } catch (error) {
+      assistantMessage.pending = false;
+      assistantMessage.error = true;
+      assistantMessage.content = translateMessage(error instanceof Error ? error.message : String(error));
+      renderCodeDiscussion();
+      throw error;
+    }
+
+    state.lastDiscussion = data.discussion;
+    state.lastImplementationBrief = data.discussion.implementationBrief || "";
+    assistantMessage.pending = false;
+    assistantMessage.content = "思考完成，已整理出方案。";
+    assistantMessage.discussion = data.discussion;
+    assistantMessage.thoughts = finalThoughts(assistantMessage.thoughts, data.discussion);
+    renderCodeDiscussion();
+    renderCodeDiscussionSummary(data.discussion);
+
+    const finalLabel = discussionStateLabel(data.discussion.status);
+    els.codeAgentState.textContent = finalLabel;
+    log(`方案讨论已更新：${finalLabel}`);
+    endCodeAgentTask(finalLabel);
+  });
+}
+
 async function planCode(offline) {
   const label = offline ? "生成 no-op Patch 计划中" : "生成 Patch 计划中";
   await withBusy(label, async () => {
-    beginCodeAgentTask(label);
+    if (!offline && !state.lastImplementationBrief) {
+      throw new Error("请先在左侧对话里敲定方案，再生成 Patch。");
+    }
+
+    beginCodeAgentTask(label, "正在生成 Patch 计划。");
     const data = await streamCodePlan({
-      goal: els.codeGoal.value,
+      goal: state.lastImplementationBrief || els.codeGoal.value.trim() || undefined,
+      discussion: state.lastDiscussion,
+      messages: state.codeConversation,
       offline
     });
-    els.codePlanEditor.value = JSON.stringify(data.plan, null, 2);
+    state.lastPatchPlan = data.plan;
+    renderCodePlanSummary(data.plan);
     els.codeAgentState.textContent = offline ? "样例已生成" : "计划已生成";
     log(offline ? "代码 Patch 样例已生成" : "模型代码 Patch 计划已生成");
     endCodeAgentTask(offline ? "样例已生成" : "Patch 计划已生成");
@@ -293,8 +369,13 @@ async function planCode(offline) {
 
 async function applyCodePlan() {
   await withBusy("应用 Patch 中", async () => {
-    beginCodeAgentTask("应用 Patch 并运行验证");
-    const plan = JSON.parse(els.codePlanEditor.value);
+    if (!state.lastPatchPlan) {
+      throw new Error("请先生成 Patch，再应用并验证。");
+    }
+
+    beginCodeAgentTask("应用 Patch 并运行验证", "正在应用 Patch 并运行验证。");
+    const plan = state.lastPatchPlan;
+    renderCodePlanSummary(plan);
     const data = await api("/api/code-agent/apply", {
       method: "POST",
       headers: {
@@ -305,14 +386,64 @@ async function applyCodePlan() {
         deploy: els.codeDeployToggle.checked
       })
     });
-    els.codeAgentState.textContent = data.result.deployed ? "已部署" : data.result.applied ? "已验证" : "无改动";
+    const label = data.result.deployed ? "已部署" : data.result.applied ? "已验证" : "无改动";
+    if (data.result.alreadyApplied) {
+      log("Patch 已经存在，已直接运行验证。");
+    }
+    els.codeAgentState.textContent = label;
     log(`代码 Agent 完成：${data.result.runDir}`);
-    endCodeAgentTask(data.result.deployed ? "已部署" : data.result.applied ? "已验证" : "无改动");
+    endCodeAgentTask(label);
   });
 }
 
+async function streamCodeDiscussion(payload, onStage) {
+  const response = await fetch("/api/code-agent/discuss-stream", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(payload)
+  });
+
+  if (!response.ok || !response.body) {
+    const text = await response.text();
+    throw new Error(text || `请求失败：${response.status}`);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) {
+      break;
+    }
+
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      if (!line.trim()) {
+        continue;
+      }
+
+      const event = JSON.parse(line);
+      if (event.type === "result") {
+        return event;
+      } else if (event.type === "error") {
+        throw new Error(event.error);
+      } else if (event.type === "step") {
+        onStage?.(event.message);
+      }
+    }
+  }
+
+  throw new Error("代码 Agent 流结束，但没有返回最终讨论方案。");
+}
+
 async function streamCodePlan(payload) {
-  let streamedText = "";
   const response = await fetch("/api/code-agent/plan-stream", {
     method: "POST",
     headers: {
@@ -346,18 +477,9 @@ async function streamCodePlan(payload) {
       }
 
       const event = JSON.parse(line);
-      if (event.type === "step") {
-        addCodeAgentStep(event.message);
-      } else if (event.type === "model_event") {
-        addCodeAgentStep(event.message, "model");
-      } else if (event.type === "model_delta") {
-        streamedText += event.text;
-        els.codePlanEditor.value = streamedText;
-      } else if (event.type === "result") {
-        addCodeAgentStep("Patch 计划已完成并通过本地解析。", "done");
+      if (event.type === "result") {
         return event;
       } else if (event.type === "error") {
-        addCodeAgentStep(translateMessage(event.error), "error");
         throw new Error(event.error);
       }
     }
@@ -366,19 +488,18 @@ async function streamCodePlan(payload) {
   throw new Error("代码 Agent 流结束，但没有返回最终 Patch 计划。");
 }
 
-function applyOpenAiConfig(config) {
-  if (!config || state.openAiConfigDirty) {
+function applyCodexConfig(config) {
+  if (!config || state.codexConfigDirty) {
     return;
   }
 
-  els.openAiBaseUrl.value = config.baseUrl ?? "";
-  els.openAiModel.value = config.model ?? "";
-  els.openAiApiMode.value = config.apiMode ?? "responses";
-  els.openAiReasoning.value = config.reasoningEffort ?? "";
+  els.codexBaseUrl.value = config.baseUrl ?? "";
+  els.codexModel.value = config.model ?? "";
+  els.codexReasoning.value = config.reasoningEffort ?? "";
   els.codeAgentReasoning.value = config.codeAgentReasoningEffort ?? "";
-  els.openAiApiKey.value = "";
-  els.openAiApiKey.placeholder = config.apiKeyConfigured ? `已配置：${config.apiKeyPreview}` : "粘贴 API Key";
-  els.openAiKeyState.textContent = config.apiKeyConfigured ? `密钥 ${config.apiKeyPreview}` : "未配置密钥";
+  els.codexApiKey.value = "";
+  els.codexApiKey.placeholder = config.apiKeyConfigured ? `已配置：${config.apiKeyPreview}` : "粘贴 API Key";
+  els.codexKeyState.textContent = config.apiKeyConfigured ? `密钥 ${config.apiKeyPreview}` : "未配置密钥";
 }
 
 function applyScreepsConfig(config) {
@@ -424,7 +545,7 @@ function renderSummary(data) {
 
   const settings = data.settings;
   if (settings) {
-    els.connectionMeta.textContent = `Host ${settings.host} / Shard ${settings.shard} / Branch ${settings.branch} / 模型 ${settings.model} / API ${apiModeLabel(settings.apiMode)}`;
+    els.connectionMeta.textContent = `Host ${settings.host} / Shard ${settings.shard} / Branch ${settings.branch} / Agent Codex / 模型 ${settings.model}`;
   }
 }
 
@@ -565,8 +686,9 @@ function setBusy(isBusy, label = "忙碌中") {
     els.analyzeBtn,
     els.heuristicBtn,
     els.saveBtn,
-    els.openAiSaveBtn,
+    els.codexSaveBtn,
     els.screepsSaveBtn,
+    els.codeDiscussBtn,
     els.codePlanBtn,
     els.codeSampleBtn,
     els.codeApplyBtn
@@ -581,14 +703,13 @@ function setBusy(isBusy, label = "忙碌中") {
 let codeAgentTimer = null;
 let codeAgentStartedAt = 0;
 
-function beginCodeAgentTask(label) {
+function beginCodeAgentTask(label, summaryMessage = "正在生成 Patch 计划。") {
   codeAgentStartedAt = Date.now();
-  clearCodeAgentSteps();
+  clearCodePlanSummary(summaryMessage);
   els.codeAgentBusy.classList.remove("hidden");
   els.codeAgentBusy.textContent = `${label} · 0 秒`;
   els.codeAgentState.textContent = label;
   log(`${label}，请等待模型或验证命令返回`);
-  addCodeAgentStep(label);
 
   if (codeAgentTimer) {
     clearInterval(codeAgentTimer);
@@ -611,23 +732,555 @@ function endCodeAgentTask(label) {
   els.codeAgentState.textContent = label;
 }
 
-function clearCodeAgentSteps() {
-  els.codeAgentSteps.replaceChildren();
+function clearCodePlanSummary(message) {
+  els.codePlanSummary.className = "patch-summary empty";
+  els.codePlanSummary.textContent = message;
 }
 
-function addCodeAgentStep(message, className = "") {
-  const item = document.createElement("li");
-  if (className) {
-    item.className = className;
+function renderCodeDiscussion() {
+  els.codeDiscussionMessages.replaceChildren();
+
+  if (state.codeConversation.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "discussion-empty";
+    empty.textContent = "还没有对话。";
+    els.codeDiscussionMessages.append(empty);
+    els.codeDiscussionState.textContent = "尚未开始";
+    return;
   }
-  item.textContent = `${new Date().toLocaleTimeString()}  ${message}`;
-  els.codeAgentSteps.append(item);
-  els.codeAgentSteps.scrollTop = els.codeAgentSteps.scrollHeight;
+
+  for (const message of state.codeConversation) {
+    const item = document.createElement("li");
+    item.className = `discussion-message ${message.role}${message.pending ? " pending" : ""}${message.error ? " error" : ""}`;
+    const role = div("discussion-role");
+    role.textContent = message.role === "assistant" ? "Codex" : "你";
+    const body = div("discussion-body");
+    if (message.role === "assistant" && (message.pending || message.discussion || message.thoughts)) {
+      body.append(assistantDiscussionCard(message));
+    } else {
+      body.textContent = message.content;
+    }
+    item.append(role, body);
+    els.codeDiscussionMessages.append(item);
+  }
+
+  els.codeDiscussionMessages.scrollTop = els.codeDiscussionMessages.scrollHeight;
+  els.codeDiscussionState.textContent = state.lastDiscussion
+    ? discussionStateLabel(state.lastDiscussion.status)
+    : "讨论中";
+}
+
+function assistantDiscussionCard(message) {
+  const card = div("assistant-card");
+  if (message.error) {
+    card.classList.add("error");
+  }
+
+  const title = div("assistant-card-title");
+  const heading = document.createElement("strong");
+  heading.textContent = message.discussion?.title || (message.pending ? "正在思考" : "方案讨论");
+  title.append(heading);
+
+  const status = span("assistant-card-status", message.error ? "失败" : message.pending ? "正在思考" : statusLabel(message.discussion?.status));
+  title.append(status);
+  card.append(title);
+
+  if (message.content) {
+    const reply = document.createElement("p");
+    reply.className = "assistant-card-reply";
+    reply.textContent = message.discussion?.reply || message.content;
+    card.append(reply);
+  }
+
+  if (Array.isArray(message.thoughts) && message.thoughts.length > 0) {
+    card.append(thoughtList(message.thoughts, message.pending));
+  }
+
+  const discussion = message.discussion;
+  if (discussion) {
+    if (Array.isArray(discussion.observations) && discussion.observations.length > 0) {
+      card.append(chatSection("观察依据", discussion.observations));
+    }
+
+    if (discussion.recommendedChange) {
+      card.append(chatSection("推荐方案", [discussion.recommendedChange]));
+    }
+
+    if (Array.isArray(discussion.options) && discussion.options.length > 0) {
+      card.append(chatSection("可选方向", discussion.options.map(optionSummary)));
+    }
+
+    if (Array.isArray(discussion.questions) && discussion.questions.length > 0) {
+      card.append(chatSection("需要确认", discussion.questions));
+    }
+
+    if (Array.isArray(discussion.acceptanceCriteria) && discussion.acceptanceCriteria.length > 0) {
+      card.append(chatSection("验收标准", discussion.acceptanceCriteria));
+    }
+  }
+
+  return card;
+}
+
+function thoughtList(thoughts, pending) {
+  const wrap = div("assistant-thoughts");
+  const title = div("assistant-thoughts-title");
+  title.textContent = pending ? "思考中" : "思考过程";
+  const list = document.createElement("ol");
+  list.className = "assistant-thought-list";
+
+  for (const thought of thoughts) {
+    const item = document.createElement("li");
+    item.className = thought.status || "done";
+    item.append(span("thought-dot", ""), span("thought-label", thought.text));
+    list.append(item);
+  }
+
+  wrap.append(title, list);
+  return wrap;
+}
+
+function chatSection(title, items) {
+  const section = div("assistant-card-section");
+  const label = div("assistant-card-section-title");
+  label.textContent = title;
+  const list = document.createElement("ul");
+  list.className = "assistant-card-list";
+
+  for (const item of items.length ? items : ["无"]) {
+    const li = document.createElement("li");
+    li.textContent = item;
+    list.append(li);
+  }
+
+  section.append(label, list);
+  return section;
+}
+
+function renderCodeDiscussionSummary(discussion) {
+  if (!discussion || typeof discussion !== "object") {
+    clearCodePlanSummary("讨论方案为空。");
+    return;
+  }
+
+  els.codePlanSummary.className = "patch-summary";
+  els.codePlanSummary.replaceChildren();
+
+  const title = div("patch-summary-title");
+  const heading = document.createElement("h3");
+  heading.textContent = discussion.title || "修改方案";
+  const chips = div("patch-chip-row");
+  chips.append(
+    chip(statusLabel(discussion.status), discussion.status === "ready" ? "safe" : "blocked"),
+    chip(`风险：${riskLabel(discussion.risk)}`, discussion.risk),
+    chip(discussion.deploySafe ? "可部署" : "先验证", discussion.deploySafe ? "safe" : "blocked")
+  );
+  title.append(heading, chips);
+
+  const reply = document.createElement("p");
+  reply.className = "patch-summary-text";
+  reply.textContent = discussion.reply || "Codex 没有提供讨论说明。";
+  els.codePlanSummary.append(title, reply);
+
+  if (Array.isArray(discussion.observations) && discussion.observations.length > 0) {
+    els.codePlanSummary.append(summarySection("观察依据", discussion.observations));
+  }
+
+  if (discussion.recommendedChange) {
+    els.codePlanSummary.append(summarySection("建议方向", [discussion.recommendedChange]));
+  }
+
+  if (Array.isArray(discussion.options) && discussion.options.length > 0) {
+    els.codePlanSummary.append(summarySection("可选方案", discussion.options.map(optionSummary)));
+  }
+
+  if (Array.isArray(discussion.questions) && discussion.questions.length > 0) {
+    els.codePlanSummary.append(summarySection("需要确认", discussion.questions));
+  }
+
+  if (Array.isArray(discussion.acceptanceCriteria) && discussion.acceptanceCriteria.length > 0) {
+    els.codePlanSummary.append(summarySection("验收标准", discussion.acceptanceCriteria));
+  }
+
+  if (discussion.implementationBrief) {
+    els.codePlanSummary.append(summarySection("生成 Patch 将使用", [discussion.implementationBrief]));
+  }
+}
+
+function appendAssistantThought(message, rawStage) {
+  const text = normalizeThought(rawStage);
+  if (!text) {
+    return;
+  }
+
+  const thoughts = Array.isArray(message.thoughts) ? message.thoughts : [];
+  if (thoughts.some((thought) => thought.text === text)) {
+    return;
+  }
+
+  message.thoughts = [
+    ...thoughts.map((thought) => (thought.status === "running" ? { ...thought, status: "done" } : thought)),
+    { text, status: "running" }
+  ].slice(-12);
+  renderCodeDiscussion();
+}
+
+function finalThoughts(thoughts, discussion) {
+  const liveThoughts = (Array.isArray(thoughts) ? thoughts : [])
+    .filter((thought) => thought?.text && thought.text !== "正在思考")
+    .map((thought) => ({ ...thought, status: "done" }));
+  const workLogThoughts = Array.isArray(discussion.workLog)
+    ? discussion.workLog
+        .map((item) => normalizeWorkLog(item))
+        .filter(Boolean)
+        .map((text) => ({ text, status: "done" }))
+    : [];
+  const finalText =
+    discussion.status === "needs_input"
+      ? "需要你补充确认信息"
+      : discussion.status === "no_change"
+        ? "判断当前不需要源码改动"
+        : "已整理出可生成 Patch 的方案";
+  const doneThoughts = dedupeThoughts([...liveThoughts, ...workLogThoughts]);
+
+  if (!doneThoughts.some((thought) => thought.text === finalText)) {
+    doneThoughts.push({ text: finalText, status: discussion.status === "needs_input" ? "running" : "done" });
+  }
+
+  return doneThoughts.slice(-12);
+}
+
+function dedupeThoughts(thoughts) {
+  const seen = new Set();
+  const result = [];
+  for (const thought of thoughts) {
+    if (!thought?.text || seen.has(thought.text)) {
+      continue;
+    }
+    seen.add(thought.text);
+    result.push(thought);
+  }
+  return result;
+}
+
+function normalizeThought(message) {
+  const text = String(message).trim();
+  if (!text) {
+    return "";
+  }
+
+  if (isUnsafeThoughtText(text)) {
+    return "";
+  }
+
+  if (text.includes("读取 Screeps 房间快照")) {
+    return "读取当前 Screeps 快照";
+  }
+  if (text.startsWith("读取到")) {
+    return text.replace(/。$/, "");
+  }
+  if (text.includes("交给 Codex 进行计划讨论")) {
+    return "交给 Codex 进入计划讨论";
+  }
+  if (text.startsWith("Codex 已开始处理")) {
+    return "开始处理这轮对话";
+  }
+  if (text.includes("正在确认工作目录")) {
+    return "正在确认工作目录";
+  }
+  if (text.includes("正在查看项目文件")) {
+    return "正在查看项目文件";
+  }
+  if (text.includes("正在搜索相关源码")) {
+    return "正在搜索相关源码";
+  }
+  if (text.includes("正在读取相关源码")) {
+    return "正在读取相关源码";
+  }
+  if (text.includes("正在查看相关上下文")) {
+    return "正在查看相关上下文";
+  }
+  if (text.includes("正在检查工作区改动")) {
+    return "正在检查工作区改动";
+  }
+  if (text.includes("正在检查 Patch")) {
+    return "正在检查 Patch";
+  }
+  if (text.includes("正在运行验证")) {
+    return "正在运行验证";
+  }
+  if (text.includes("正在整理修改方案")) {
+    return "正在整理修改方案";
+  }
+  if (text.includes("正在生成结构化结果")) {
+    return "正在整理结构化结果";
+  }
+  if (text.includes("仍在等待 Codex 返回")) {
+    return "正在等待 Codex 返回结果";
+  }
+  if (text.includes("Codex 已返回结果")) {
+    return "Codex 已返回方案，正在解析";
+  }
+  if (text.includes("结构化结果已通过")) {
+    return "方案结构已校验通过";
+  }
+  if (text.includes("Codex 给出讨论方案")) {
+    return "Codex 已整理出讨论结果";
+  }
+  if (text.includes("讨论方案已生成")) {
+    return "讨论方案已生成";
+  }
+
+  if (text.startsWith("Codex：")) {
+    return compactThought(text);
+  }
+  if (text.startsWith("正在执行：") || text.startsWith("已完成：") || text.startsWith("执行失败：")) {
+    return compactThought(text);
+  }
+
+  return "";
+}
+
+function normalizeWorkLog(message) {
+  const text = String(message).trim();
+  if (!text || isUnsafeThoughtText(text) || !isLikelyWorkLog(text)) {
+    return "";
+  }
+  return workActionLabel(text) || "";
+}
+
+function workActionLabel(text) {
+  if (/subagent|委派/i.test(text)) {
+    return "";
+  }
+  if (/快照|snapshot|房间状态/i.test(text)) {
+    return "检查当前 Screeps 快照";
+  }
+  if (/scheduler|调度|孵化|spawn/i.test(text)) {
+    return "查看调度相关源码";
+  }
+  if (/roles|角色|harvester|hauler|builder|upgrader/i.test(text)) {
+    return "查看角色行为源码";
+  }
+  if (/搜索|查找|rg|grep|相关源码/i.test(text)) {
+    return "搜索相关源码";
+  }
+  if (/验证|typecheck|build|测试/i.test(text)) {
+    return "运行验证检查";
+  }
+  if (/brief|方案|推荐|整理|生成/i.test(text)) {
+    return "整理修改方案";
+  }
+  if (/patch|diff|补丁/i.test(text)) {
+    return "检查 Patch 范围";
+  }
+  if (/确认|判断|识别|需要补充|目标/i.test(text)) {
+    return "整理用户输入";
+  }
+  return compactThought(text.replace(/。$/, ""));
+}
+
+function isUnsafeThoughtText(text) {
+  const lower = text.toLowerCase();
+  return (
+    text.startsWith("{") ||
+    text.startsWith("[") ||
+    text.includes('"content"') ||
+    text.includes('"sourceContext"') ||
+    text.includes("Task input JSON") ||
+    text.includes("Task instructions") ||
+    lower.includes("model:") ||
+    text.includes("使用模型") ||
+    text.includes("推理强度") ||
+    text.includes("运行沙箱") ||
+    text.includes("provider") ||
+    text.includes("运行目录已创建") ||
+    /\bimport\s+/.test(text) ||
+    /\bexport\s+/.test(text)
+  );
+}
+
+function isLikelyWorkLog(text) {
+  return (
+    text.length <= 240 &&
+    !/[{}\[\]]/.test(text) &&
+    !text.includes(";") &&
+    !text.includes("=>") &&
+    !text.includes("```")
+  );
+}
+
+function compactThought(text) {
+  const cleaned = text.replace(/\s+/g, " ").replace(/。$/, "").trim();
+  return cleaned.length > 180 ? `${cleaned.slice(0, 180)} ...` : cleaned;
+}
+
+function renderCodePlanSummary(plan) {
+  if (!plan || typeof plan !== "object") {
+    clearCodePlanSummary("Patch 计划为空。");
+    return;
+  }
+
+  els.codePlanSummary.className = "patch-summary";
+  els.codePlanSummary.replaceChildren();
+
+  const files = Array.isArray(plan.files) ? plan.files : [];
+  const title = div("patch-summary-title");
+  const heading = document.createElement("h3");
+  heading.textContent = plan.title || "Patch 计划";
+  const chips = div("patch-chip-row");
+  chips.append(
+    chip(`风险：${riskLabel(plan.risk)}`, plan.risk),
+    chip(plan.deploySafe ? "可部署" : "仅验证", plan.deploySafe ? "safe" : "blocked"),
+    chip(`${files.length} 个文件`)
+  );
+  title.append(heading, chips);
+
+  const summary = document.createElement("p");
+  summary.className = "patch-summary-text";
+  summary.textContent = plan.summary || "模型没有提供摘要。";
+
+  els.codePlanSummary.append(title, summary);
+
+  els.codePlanSummary.append(summarySection("影响文件", fileSummaryItems(files)));
+
+  if (Array.isArray(plan.rationale) && plan.rationale.length > 0) {
+    els.codePlanSummary.append(summarySection("改动原因", plan.rationale));
+  }
+
+  if (Array.isArray(plan.verification) && plan.verification.length > 0) {
+    els.codePlanSummary.append(summarySection("验证命令", plan.verification));
+  }
+}
+
+function summarySection(title, items) {
+  const section = div("patch-summary-section");
+  const label = div("patch-summary-section-title");
+  label.textContent = title;
+  const list = document.createElement("ul");
+  list.className = "patch-summary-list";
+
+  for (const item of items.length ? items : ["无"]) {
+    const li = document.createElement("li");
+    li.textContent = item;
+    list.append(li);
+  }
+
+  section.append(label, list);
+  return section;
+}
+
+function fileSummaryItems(files) {
+  if (!files.length) {
+    return ["无源码改动。"];
+  }
+
+  return files.map((file) => {
+    const stats = diffStats(file.patch || "");
+    const location = diffLocation(file.patch || "");
+    const suffix = location ? `，位置：${location}` : "";
+    return `${file.path || "未知文件"}（+${stats.added}/-${stats.removed}${suffix}）`;
+  });
+}
+
+function diffStats(patch) {
+  let added = 0;
+  let removed = 0;
+
+  for (const line of String(patch).split(/\r?\n/)) {
+    if (line.startsWith("+++") || line.startsWith("---")) {
+      continue;
+    }
+    if (line.startsWith("+")) {
+      added += 1;
+    } else if (line.startsWith("-")) {
+      removed += 1;
+    }
+  }
+
+  return { added, removed };
+}
+
+function diffLocation(patch) {
+  for (const line of String(patch).split(/\r?\n/)) {
+    const match = line.match(/^@@.*@@\s*(.+)$/);
+    if (match?.[1]) {
+      return match[1].trim();
+    }
+  }
+  return "";
+}
+
+function chip(text, className = "") {
+  const element = span(`patch-chip ${className}`.trim(), text);
+  return element;
+}
+
+function formatDiscussionMessage(discussion) {
+  const lines = [discussion.reply || "已给出讨论方案。"];
+
+  if (discussion.recommendedChange) {
+    lines.push("", `建议方向：${discussion.recommendedChange}`);
+  }
+
+  if (Array.isArray(discussion.questions) && discussion.questions.length > 0) {
+    lines.push("", "需要确认：", ...discussion.questions.map((question) => `- ${question}`));
+  }
+
+  if (discussion.implementationBrief) {
+    lines.push("", `生成 Patch brief：${discussion.implementationBrief}`);
+  }
+
+  return lines.join("\n");
+}
+
+function optionSummary(option) {
+  const risk = riskLabel(option.risk);
+  return `${option.title}：${option.summary} 取舍：${option.tradeoff} 风险：${risk}`;
+}
+
+function discussionStateLabel(status) {
+  if (status === "ready") {
+    return "方案待确认";
+  }
+  if (status === "needs_input") {
+    return "等待补充";
+  }
+  if (status === "no_change") {
+    return "建议不改";
+  }
+  return "方案已更新";
+}
+
+function statusLabel(status) {
+  if (status === "ready") {
+    return "可生成 Patch";
+  }
+  if (status === "needs_input") {
+    return "需补充";
+  }
+  if (status === "no_change") {
+    return "不建议改";
+  }
+  return status ?? "-";
+}
+
+function riskLabel(value) {
+  if (value === "low") {
+    return "低";
+  }
+  if (value === "medium") {
+    return "中";
+  }
+  if (value === "high") {
+    return "高";
+  }
+  return value ?? "-";
 }
 
 function log(message) {
   const item = document.createElement("li");
-  item.textContent = `${new Date().toLocaleTimeString()}  ${message}`;
+  item.textContent = `${new Date().toLocaleTimeString()}  ${compactMessage(message)}`;
   els.eventsList.prepend(item);
 
   while (els.eventsList.children.length > 30) {
@@ -688,7 +1341,7 @@ function setView(view, updateHash = true) {
     history.replaceState(null, "", `#${target}`);
   }
 
-  updateOverviewRefreshState(target === "overview" ? "自动刷新中，每 10 秒更新一次" : "切到总览后继续自动刷新");
+  updateOverviewRefreshState(target === "overview" ? "自动刷新中，每 5 秒更新一次" : "切到总览后继续自动刷新");
 }
 
 function updateOverviewRefreshState(text) {
@@ -700,16 +1353,6 @@ function labelFor(labels, value, fallback = "-") {
     return fallback;
   }
   return labels[value] ?? value;
-}
-
-function apiModeLabel(value) {
-  if (value === "responses") {
-    return "响应接口";
-  }
-  if (value === "chat") {
-    return "聊天补全接口";
-  }
-  return value ?? "-";
 }
 
 function translateMessage(message) {
@@ -735,9 +1378,17 @@ function translateMessage(message) {
     return text.replace("Screeps API", "Screeps API").replace(" failed: ", " 失败：");
   }
 
-  if (text.startsWith("OpenAI API")) {
+  if (text.startsWith("Codex")) {
     return text;
   }
 
   return text;
+}
+
+function compactMessage(message) {
+  const text = String(message);
+  const htmlStart = text.search(/<!doctype html|<html[\s>]/i);
+  const withoutHtml =
+    htmlStart >= 0 ? `${text.slice(0, htmlStart).trim()}\n[HTML response omitted]` : text;
+  return withoutHtml.length > 1600 ? `${withoutHtml.slice(0, 1600)}\n...[truncated]` : withoutHtml;
 }

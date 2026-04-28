@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>screepD 控制台</title>
-    <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="/app.css?v=codex-chat-10" />
   </head>
   <body>
     <header class="topbar">
@@ -72,7 +72,7 @@
           <div class="page-actions">
             <button id="analyzeBtn" type="button" class="button primary">
               <span class="button-icon" aria-hidden="true">智</span>
-              <span>GPT 分析</span>
+              <span>Codex 分析</span>
             </button>
             <button id="heuristicBtn" type="button" class="button">
               <span class="button-icon" aria-hidden="true">本</span>
@@ -98,43 +98,64 @@
         <div class="page-head">
           <div>
             <h2>代码 Agent</h2>
-            <span class="meta">生成源码 Patch，验证后可部署</span>
+            <span class="meta">先讨论修改方案，再生成源码 Patch</span>
           </div>
           <div class="code-agent-status">
-            <span id="codeAgentState" class="meta">dry-run</span>
+            <span id="codeAgentState" class="meta">待讨论</span>
             <span id="codeAgentBusy" class="busy-chip hidden">空闲</span>
           </div>
         </div>
 
         <section class="code-agent-panel" aria-label="代码 Agent">
           <div class="code-agent-grid">
-            <div class="code-agent-controls">
-              <label class="field-label" for="codeGoal">目标</label>
-              <textarea id="codeGoal" spellcheck="false">根据当前运行快照，对游戏内机器人做一个小而安全的代码改进。</textarea>
-              <div class="agent-progress" aria-label="代码 Agent 实时进度">
-                <div class="agent-progress-title">实时进度</div>
-                <ol id="codeAgentSteps" class="agent-steps"></ol>
+            <section class="code-chat-column" aria-label="方案对话">
+              <div class="discussion-panel" aria-label="方案讨论">
+                <div class="discussion-title">
+                  <span>方案讨论</span>
+                  <span id="codeDiscussionState" class="meta">尚未开始</span>
+                </div>
+                <ol id="codeDiscussionMessages" class="discussion-messages"></ol>
+                <div class="chat-composer">
+                  <textarea
+                    id="codeGoal"
+                    spellcheck="false"
+                    rows="3"
+                    placeholder="输入你想确认或调整的修改方向..."
+                  ></textarea>
+                  <button id="codeDiscussBtn" type="button" class="button primary chat-send">
+                    <span class="button-icon" aria-hidden="true">发</span>
+                    <span>发送</span>
+                  </button>
+                </div>
               </div>
-              <div class="inline-actions">
-                <button id="codePlanBtn" type="button" class="button">
-                  <span class="button-icon" aria-hidden="true">生</span>
-                  <span>生成 Patch</span>
-                </button>
-                <button id="codeSampleBtn" type="button" class="button">
-                  <span class="button-icon" aria-hidden="true">例</span>
-                  <span>No-op 样例</span>
-                </button>
-                <button id="codeApplyBtn" type="button" class="button">
-                  <span class="button-icon" aria-hidden="true">验</span>
-                  <span>应用并验证</span>
-                </button>
-                <label class="deploy-toggle">
-                  <input id="codeDeployToggle" type="checkbox" />
-                  <span>验证通过后部署</span>
-                </label>
+            </section>
+            <section class="code-work-column" aria-label="Patch 工作区">
+              <div class="code-work-head">
+                <div>
+                  <h3>方案与 Patch</h3>
+                  <span class="meta">确认方向后生成、审阅并验证源码改动</span>
+                </div>
+                <div class="inline-actions">
+                  <button id="codePlanBtn" type="button" class="button">
+                    <span class="button-icon" aria-hidden="true">生</span>
+                    <span>用方案生成 Patch</span>
+                  </button>
+                  <button id="codeSampleBtn" type="button" class="button">
+                    <span class="button-icon" aria-hidden="true">例</span>
+                    <span>No-op 样例</span>
+                  </button>
+                  <button id="codeApplyBtn" type="button" class="button">
+                    <span class="button-icon" aria-hidden="true">验</span>
+                    <span>应用并验证</span>
+                  </button>
+                  <label class="deploy-toggle">
+                    <input id="codeDeployToggle" type="checkbox" />
+                    <span>验证通过后部署</span>
+                  </label>
+                </div>
               </div>
-            </div>
-            <textarea id="codePlanEditor" spellcheck="false"></textarea>
+              <div id="codePlanSummary" class="patch-summary empty" aria-label="方案与 Patch 摘要"></div>
+            </section>
           </div>
         </section>
       </section>
@@ -143,7 +164,7 @@
         <div class="page-head">
           <div>
             <h2>设置</h2>
-            <span class="meta">Screeps 与 OpenAI 连接配置</span>
+            <span class="meta">Screeps 与 Codex 连接配置</span>
           </div>
         </div>
 
@@ -201,37 +222,30 @@
             </div>
           </section>
 
-          <section class="config-panel collapsible" aria-label="OpenAI 配置">
-            <button class="panel-title collapse-toggle" type="button" aria-expanded="true" aria-controls="openAiConfigBody">
-              <h2>OpenAI 配置</h2>
+          <section class="config-panel collapsible" aria-label="Codex 配置">
+            <button class="panel-title collapse-toggle" type="button" aria-expanded="true" aria-controls="codexConfigBody">
+              <h2>Codex 配置</h2>
               <span class="panel-title-meta">
-                <span id="openAiKeyState" class="meta">未配置密钥</span>
+                <span id="codexKeyState" class="meta">未配置密钥</span>
                 <span class="collapse-icon" aria-hidden="true"></span>
               </span>
             </button>
-            <div id="openAiConfigBody" class="config-grid compact collapse-body">
+            <div id="codexConfigBody" class="config-grid compact collapse-body">
               <label class="field span-2">
-                <span>API Base URL</span>
-                <input id="openAiBaseUrl" type="url" autocomplete="off" placeholder="https://api.openai.com/v1" />
+                <span>Codex Base URL</span>
+                <input id="codexBaseUrl" type="url" autocomplete="off" placeholder="https://api.openai.com/v1" />
               </label>
               <label class="field span-2">
-                <span>API Key</span>
-                <input id="openAiApiKey" type="password" autocomplete="off" placeholder="留空则保留当前密钥" />
+                <span>Codex API Key</span>
+                <input id="codexApiKey" type="password" autocomplete="off" placeholder="留空则保留当前密钥" />
               </label>
               <label class="field">
                 <span>模型</span>
-                <input id="openAiModel" type="text" autocomplete="off" placeholder="gpt-5" />
-              </label>
-              <label class="field">
-                <span>接口模式</span>
-                <select id="openAiApiMode">
-                  <option value="responses">响应接口</option>
-                  <option value="chat">聊天补全接口</option>
-                </select>
+                <input id="codexModel" type="text" autocomplete="off" placeholder="gpt-5.5" />
               </label>
               <label class="field">
                 <span>策略分析推理强度</span>
-                <select id="openAiReasoning">
+                <select id="codexReasoning">
                   <option value="minimal">最小 - 最快</option>
                   <option value="low">低 - 日常策略</option>
                   <option value="medium">中 - 更稳妥</option>
@@ -251,9 +265,9 @@
                 </select>
                 <small class="field-help">用于生成源码 Patch。</small>
               </label>
-              <button id="openAiSaveBtn" type="button" class="button primary span-2">
+              <button id="codexSaveBtn" type="button" class="button primary span-2">
                 <span class="button-icon" aria-hidden="true">钥</span>
-                <span>保存 OpenAI 配置</span>
+                <span>保存 Codex 配置</span>
               </button>
             </div>
           </section>
@@ -275,6 +289,6 @@
       </section>
     </main>
 
-    <script src="/app.js" type="module"></script>
+    <script src="/app.js?v=codex-chat-10" type="module"></script>
   </body>
 </html>

@@ -3,4 +3,5 @@ dist/
 dist-types/
 .env
 *.log
+.screepd/codex/
 .screepd/runs/

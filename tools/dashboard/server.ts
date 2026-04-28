@@ -3,8 +3,13 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "dotenv";
-import { applyCodePatchPlan, createCodePatchPlan } from "../code-agent-engine";
-import { readOpenAiConfig, readScreepsConfig, updateOpenAiConfig, updateScreepsConfig } from "../env-config";
+import type { CodeChangeDiscussion, CodeConversationMessage } from "../code-agent-engine";
+import {
+  applyCodePatchPlan,
+  createCodeChangeDiscussion,
+  createCodePatchPlan
+} from "../code-agent-engine";
+import { readCodexConfig, readScreepsConfig, updateCodexConfig, updateScreepsConfig } from "../env-config";
 import {
   createDirectiveFromSnapshot,
   loadLiveDirective,
@@ -46,6 +51,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
 
+    if (request.method === "POST" && url.pathname === "/api/code-agent/discuss") {
+      await codeAgentDiscuss(request, response);
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/code-agent/discuss-stream") {
+      await codeAgentDiscussStream(request, response);
+      return;
+    }
+
     if (request.method === "POST" && url.pathname === "/api/code-agent/plan") {
       await codeAgentPlan(request, response);
       return;
@@ -61,13 +76,13 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
 
-    if (request.method === "GET" && url.pathname === "/api/config/openai") {
-      await openAiConfig(response);
+    if (request.method === "GET" && url.pathname === "/api/config/codex") {
+      await codexConfig(response);
       return;
     }
 
-    if (request.method === "POST" && url.pathname === "/api/config/openai") {
-      await saveOpenAiConfig(request, response);
+    if (request.method === "POST" && url.pathname === "/api/config/codex") {
+      await saveCodexConfig(request, response);
       return;
     }
 
@@ -88,6 +103,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
     json(response, 405, { ok: false, error: "不支持的请求方法。" });
   } catch (error) {
+    console.error(`[dashboard] ${request.method ?? "UNKNOWN"} ${request.url ?? "/"} failed: ${errorMessage(error)}`);
     json(response, 500, { ok: false, error: errorMessage(error) });
   }
 }
@@ -101,9 +117,9 @@ async function state(response: ServerResponse): Promise<void> {
       errors: ["尚未配置 Screeps Token。"],
       settings: {
         ...screepsSettings(),
-        model: process.env.OPENAI_MODEL ?? "gpt-5",
-        apiMode: process.env.OPENAI_API_MODE ?? "responses",
-        baseUrl: process.env.OPENAI_BASE_URL ? redactBaseUrl(process.env.OPENAI_BASE_URL) : "default",
+        model: process.env.CODEX_MODEL ?? "gpt-5.5",
+        agent: "codex",
+        baseUrl: process.env.CODEX_BASE_URL ? redactBaseUrl(process.env.CODEX_BASE_URL) : "default",
         host: process.env.SCREEPS_HOST ?? "screeps.com"
       },
       loadedAt: new Date().toISOString()
@@ -125,9 +141,9 @@ async function state(response: ServerResponse): Promise<void> {
     directive,
     settings: {
       ...screepsSettings(),
-      model: process.env.OPENAI_MODEL ?? "gpt-5",
-      apiMode: process.env.OPENAI_API_MODE ?? "responses",
-      baseUrl: process.env.OPENAI_BASE_URL ? redactBaseUrl(process.env.OPENAI_BASE_URL) : "default",
+      model: process.env.CODEX_MODEL ?? "gpt-5.5",
+      agent: "codex",
+      baseUrl: process.env.CODEX_BASE_URL ? redactBaseUrl(process.env.CODEX_BASE_URL) : "default",
       host: process.env.SCREEPS_HOST ?? "screeps.com"
     },
     loadedAt: new Date().toISOString()
@@ -149,12 +165,61 @@ async function saveDirective(request: IncomingMessage, response: ServerResponse)
   json(response, 200, { ok: true, snapshot, directive });
 }
 
+async function codeAgentDiscuss(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const body = await readJson(request);
+  console.log(`[code-agent] discuss started at ${new Date().toISOString()}`);
+  const snapshot = await loadLiveSnapshot();
+  const discussion = await createCodeChangeDiscussion(snapshot, {
+    goal: typeof body.goal === "string" ? body.goal : undefined,
+    messages: conversationMessages(body.messages),
+    offline: body.offline === true
+  });
+  console.log(`[code-agent] discuss finished at ${new Date().toISOString()}`);
+  json(response, 200, { ok: true, snapshot, discussion });
+}
+
+async function codeAgentDiscussStream(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const body = await readJson(request);
+  response.writeHead(200, {
+    "Content-Type": "application/x-ndjson; charset=utf-8",
+    "Cache-Control": "no-store",
+    Connection: "keep-alive"
+  });
+
+  const send = (payload: unknown): void => {
+    response.write(`${JSON.stringify(payload)}\n`);
+  };
+
+  try {
+    console.log(`[code-agent] stream discuss started at ${new Date().toISOString()}`);
+    send({ type: "step", message: "读取 Screeps 房间快照。" });
+    const snapshot = await loadLiveSnapshot();
+    send({ type: "step", message: `读取到 ${Object.keys(snapshot.rooms).length} 个房间，tick ${snapshot.tick}。` });
+    const discussion = await createCodeChangeDiscussion(snapshot, {
+      goal: typeof body.goal === "string" ? body.goal : undefined,
+      messages: conversationMessages(body.messages),
+      offline: body.offline === true,
+      onProgress: send
+    });
+    send({ type: "step", message: "讨论方案已生成，正在发送最终结果。" });
+    send({ type: "result", snapshot, discussion });
+    console.log(`[code-agent] stream discuss finished at ${new Date().toISOString()}`);
+  } catch (error) {
+    send({ type: "error", error: errorMessage(error) });
+    console.error(`[code-agent] stream discuss failed: ${errorMessage(error)}`);
+  } finally {
+    response.end();
+  }
+}
+
 async function codeAgentPlan(request: IncomingMessage, response: ServerResponse): Promise<void> {
   const body = await readJson(request);
   console.log(`[code-agent] plan started at ${new Date().toISOString()}`);
   const snapshot = await loadLiveSnapshot();
   const plan = await createCodePatchPlan(snapshot, {
     goal: typeof body.goal === "string" ? body.goal : undefined,
+    discussion: codeChangeDiscussion(body.discussion),
+    messages: conversationMessages(body.messages),
     offline: body.offline === true
   });
   console.log(`[code-agent] plan finished at ${new Date().toISOString()}`);
@@ -180,6 +245,8 @@ async function codeAgentPlanStream(request: IncomingMessage, response: ServerRes
     send({ type: "step", message: `读取到 ${Object.keys(snapshot.rooms).length} 个房间，tick ${snapshot.tick}。` });
     const plan = await createCodePatchPlan(snapshot, {
       goal: typeof body.goal === "string" ? body.goal : undefined,
+      discussion: codeChangeDiscussion(body.discussion),
+      messages: conversationMessages(body.messages),
       offline: body.offline === true,
       onProgress: send
     });
@@ -205,13 +272,13 @@ async function codeAgentApply(request: IncomingMessage, response: ServerResponse
   json(response, 200, { ok: true, result });
 }
 
-async function openAiConfig(response: ServerResponse): Promise<void> {
-  json(response, 200, { ok: true, config: await readOpenAiConfig() });
+async function codexConfig(response: ServerResponse): Promise<void> {
+  json(response, 200, { ok: true, config: await readCodexConfig() });
 }
 
-async function saveOpenAiConfig(request: IncomingMessage, response: ServerResponse): Promise<void> {
+async function saveCodexConfig(request: IncomingMessage, response: ServerResponse): Promise<void> {
   const body = await readJson(request);
-  json(response, 200, { ok: true, config: await updateOpenAiConfig(body) });
+  json(response, 200, { ok: true, config: await updateCodexConfig(body) });
 }
 
 async function screepsConfig(response: ServerResponse): Promise<void> {
@@ -261,6 +328,29 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
 
   const raw = Buffer.concat(chunks).toString("utf8");
   return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+}
+
+function conversationMessages(value: unknown): CodeConversationMessage[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value
+    .filter((message): message is Record<string, unknown> => message !== null && typeof message === "object")
+    .map((message): CodeConversationMessage => ({
+      role: message.role === "assistant" ? "assistant" : "user",
+      content: String(message.content ?? "").trim().slice(0, 5000)
+    }))
+    .filter((message) => message.content.length > 0)
+    .slice(-16);
+}
+
+function codeChangeDiscussion(value: unknown): CodeChangeDiscussion | undefined {
+  if (!value || typeof value !== "object") {
+    return undefined;
+  }
+
+  return value as CodeChangeDiscussion;
 }
 
 function contentType(filePath: string): string {

@@ -6,9 +6,9 @@ import { createDirectiveFromSnapshot, loadLiveSnapshot, writeLiveDirective } fro
 config({ quiet: true });
 
 const args = process.argv.slice(2);
-const shouldWatch = args.includes("--watch");
-const offline = args.includes("--offline");
-const snapshotPath = getArg("--snapshot");
+const shouldWatch = hasFlag("watch");
+const offline = hasFlag("offline");
+const snapshotPath = getArg("--snapshot") ?? positionalSnapshotPath();
 
 void main();
 
@@ -53,11 +53,32 @@ async function loadSnapshot(): Promise<AiSnapshot> {
 
 function getArg(name: string): string | undefined {
   const index = args.indexOf(name);
-  if (index === -1) {
-    return undefined;
+  if (index !== -1) {
+    return args[index + 1];
   }
 
-  return args[index + 1];
+  return npmConfigValue(name);
+}
+
+function positionalSnapshotPath(): string | undefined {
+  return args.find((arg) => !arg.startsWith("--") && arg.endsWith(".json"));
+}
+
+function hasFlag(name: string): boolean {
+  return args.includes(`--${name}`) || args.includes(name) || truthyEnv(process.env[`npm_config_${name}`]);
+}
+
+function npmConfigName(name: string): string {
+  return `npm_config_${name.replace(/^--/, "").replace(/-/g, "_")}`;
+}
+
+function npmConfigValue(name: string): string | undefined {
+  const value = process.env[npmConfigName(name)];
+  return value && value !== "true" && value !== "1" ? value : undefined;
+}
+
+function truthyEnv(value: string | undefined): boolean {
+  return value === "true" || value === "1" || value === "";
 }
 
 function sleep(ms: number): Promise<void> {
